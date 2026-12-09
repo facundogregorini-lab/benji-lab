@@ -16,6 +16,7 @@ import { getBroker } from "@/lib/brokers";
 import { sourcesInUse, priceSource } from "@/lib/intelligence/sources";
 import { replayLedger } from "@/lib/portfolio/ledger";
 import type { ExperimentConfig } from "./config";
+import { resolveRisk } from "./risk-policy";
 import { configForAgent,profileFor,eligibleAgents } from "./agent-routing";
 import { withParticipantAccount } from "./agent-accounts";
 import { calendarAround } from "@/lib/calendar/market";
@@ -268,7 +269,7 @@ async function analyze(
     if (!check.ok) throw new Error(`Modelo '${config.model}' no disponible en la cuenta de OpenAI: ${check.error}`);
     const r = await runInvestmentAgent({
       model: config.model,
-      instructions: systemPrompt({ runType: opts.runType, isScheduledRebalance: opts.isScheduledRebalance, limits, mandate:profileFor(ai,config)?.mandate }),
+      instructions: systemPrompt({ runType: opts.runType, isScheduledRebalance: opts.isScheduledRebalance, limits, riskModes:{position:config.risk.position_limit_mode,sector:config.risk.sector_limit_mode,count:config.risk.count_limit_mode}, mandate:profileFor(ai,config)?.mandate }),
       input: `Datos disponibles (JSON). Fecha de corte: ${opts.cutoffDate}.\n${inputJson}`,
       reasoningEffort: f.agentConfig.reasoning_effort as never,
       maxToolCalls: f.agentConfig.max_tool_calls,
@@ -311,6 +312,11 @@ async function analyze(
     await runUpdate("failed", `Análisis inválido o incompleto: ${stopReason}`);
     return { runId, ok: false, stopReason, validationErrors };
   }
+
+  let effectiveRisk:ReturnType<typeof resolveRisk>;
+  try { effectiveRisk=resolveRisk(config.risk,analysis.risk_policy,universe.members.length); }
+  catch(e) { validationErrors=[(e as Error).message]; analysis=null; await runUpdate("failed","Política de riesgo inválida"); return {runId,ok:false,validationErrors}; }
+  await sql()`update agent_runs set agent_config=agent_config || ${sql().json({effective_risk:effectiveRisk} as never)}::jsonb where id=${runId}`;
 
   // Decisiones (inmutables) + revisiones de tesis.
   const decisionIds = new Map<string, string>();
@@ -358,7 +364,7 @@ async function analyze(
     holdings: portfolio.positions.map((p) => ({ symbol: p.symbol, qty: p.qty ?? 0, price: p.price ?? 0, sector: p.sector })),
   };
   const risk = evaluateProposals(state, proposals, {
-    config: config.risk,
+    config: effectiveRisk,
     universe: new Map(universe.members.map((m) => [m.symbol, { sector: m.sector }])),
     prices: priceMap,
     isScheduledRebalance: opts.isScheduledRebalance,
