@@ -25,5 +25,6 @@
       "path": "/api/cron/close",
       "schedule": "0 22 * * 1-5"
     }
-  ]
+  ],
+  "buildCommand": "npm run build && node --conditions=react-server --import tsx scripts/first-official-session.ts"
 }
