@@ -13,13 +13,14 @@ import { addDays, daysBetween } from "@/lib/calendar/time";
  * reinvertidos (barras ajustadas 'all' de Alpaca):  V(t) = C · AdjClose(t) / AdjOpen(t0),
  * donde AdjOpen(t0) = Open_raw(t0) · AdjClose(t0) / Close_raw(t0).
  */
-export async function recordSnapshots(date: string) {
+export async function recordSnapshots(date: string, verifiedSlugs?:Set<string>) {
   const exp = await getCurrentExperiment();
   if (!exp || exp.status !== "active" || !exp.start_date || date < exp.start_date) return { skipped: "Experimento no activo" };
   const parts = await getParticipants(exp.id);
   const out: Record<string, unknown> = {};
   for (const p of parts) {
     if (p.start_date && date < p.start_date) continue;
+    if (verifiedSlugs&&p.kind!=="passive_benchmark"&&!verifiedSlugs.has(p.slug)){out[p.slug]={skipped:"Cuenta sin conciliación válida"};continue;}
     out[p.slug] = p.kind === "passive_benchmark" ? await snapshotBenchmark(p, exp.start_date, date) : await snapshotAi(p, date);
   }
   return out;
@@ -71,9 +72,9 @@ async function snapshotAi(p: Participant, date: string) {
 
 async function snapshotBenchmark(p: Participant, start: string, date: string) {
   const sym = p.benchmark_symbol ?? "SPY";
-  const [rawStart] = await sql()<{ open: number; close: number }[]>`select open, close from price_bars where symbol = ${sym} and adjustment = 'raw' and date = ${start}`;
-  const [adjStart] = await sql()<{ close: number }[]>`select close from price_bars where symbol = ${sym} and adjustment = 'all' and date = ${start}`;
-  const [adjNow] = await sql()<{ close: number; date: string }[]>`select close, date from price_bars where symbol = ${sym} and adjustment = 'all' and date <= ${date} order by date desc limit 1`;
+  const [rawStart] = await sql()<{ open: number; close: number }[]>`select open, close from price_bars where symbol = ${sym} and adjustment = 'raw' and date = ${start} and not is_mock`;
+  const [adjStart] = await sql()<{ close: number }[]>`select close from price_bars where symbol = ${sym} and adjustment = 'all' and date = ${start} and not is_mock`;
+  const [adjNow] = await sql()<{ close: number; date: string }[]>`select close, date from price_bars where symbol = ${sym} and adjustment = 'all' and date <= ${date} and not is_mock order by date desc limit 1`;
   const [rawNow] = await sql()<{ close: number }[]>`select close from price_bars where symbol = ${sym} and adjustment = 'raw' and date <= ${date} order by date desc limit 1`;
   if (!rawStart || !adjStart || !adjNow || !rawNow || adjNow.date !== date) return { skipped: `Faltan barras de ${sym} para ${start}/${date}` };
   const adjOpen0 = rawStart.open * (adjStart.close / rawStart.close);
