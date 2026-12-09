@@ -8,7 +8,7 @@ export function configForAgent(p:AgentIdentity,c:ExperimentConfig):ExperimentCon
  if(p.slug==="ai-main")return c;
  const a=profileFor(p,c);
  if(!a)throw Error("Agente sin mandato activo");
- return {...c,model:a.model,risk:a.risk,analysis_frequency:a.analysis_frequency,rebalance_frequency:a.rebalance_frequency,budget:{...c.budget,max_run_cost_usd:Math.min(c.budget.max_run_cost_usd,a.max_run_cost_usd)}};
+ return {...c,model:a.model,research:a.research??c.research,reasoning_effort_daily:a.reasoning_effort_daily??c.reasoning_effort_daily,reasoning_effort_weekly:a.reasoning_effort_weekly??c.reasoning_effort_weekly,risk:a.risk,analysis_frequency:a.analysis_frequency,rebalance_frequency:a.rebalance_frequency,budget:{...c.budget,max_run_cost_usd:Math.min(c.budget.max_run_cost_usd,a.max_run_cost_usd)}};
 }
 export function accountSlotFor(p:AgentIdentity,c:ExperimentConfig):number{
  if(p.slug==="ai-main")return 1;
