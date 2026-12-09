@@ -79,14 +79,14 @@ async function fetchBars(symbols: string[], start: string, end: string, adjustme
 export async function refreshPrices(through: string, opts: { fullAdjusted?: boolean } = {}) {
   const symbols = [...new Set([...(await universeSymbols()), ...CONTEXT_ETFS])];
   const last = await sql()<{ adjustment: string; d: string | null }[]>`
-    select adjustment, max(date) as d from price_bars group by adjustment`;
+    select adjustment, max(date) as d from price_bars where is_mock = ${priceSource().isMock} group by adjustment`;
   const lastRaw = last.find((x) => x.adjustment === "raw")?.d ?? null;
   const lastAll = last.find((x) => x.adjustment === "all")?.d ?? null;
 
   const rawStart = lastRaw ? addDays(lastRaw, -5) : addDays(through, -45);
   let n = await upsertBars(await fetchBars(symbols, rawStart, through, "raw"));
 
-  const fullKey = "prices:all:last_full_refresh";
+  const fullKey = `prices:all:last_full_refresh:${priceSource().id}`;
   const lastFull = await sql()<{ fetched_at: string }[]>`select fetched_at from data_cache where key = ${fullKey}`;
   const stale = !lastFull[0] || Date.now() - Date.parse(lastFull[0].fetched_at) > 6 * 86_400_000;
   const full = opts.fullAdjusted || !lastAll || stale;
