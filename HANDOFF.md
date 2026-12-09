@@ -116,3 +116,20 @@ dashboard (app/(dashboard)) ── lectura vía DATABASE_URL en el servidor; acc
 - **Multiusuario:** poblar `app_users`/`mandates`, filtrar consultas por `owner_user_id`, mover límites a
   `mandates.risk_overrides` y endurecer RLS por propietario.
 - **Otros modelos (Claude):** `participants.provider` ya existe; falta un runner equivalente a `agent/runner.ts`.
+
+
+## 10. ChatGPT follow-up — V1.1–V1.3 (candidate, not released)
+
+Branch: `chatgpt/v1.1-v1.3`, derived from Claude commit `02387a79bd44b607a82011ae829ab279b914bd2d`. Claude branch unchanged.
+
+- **V1.1:** count actual Responses API input tokens before generation; conservative cache-write cost estimate; persist tool results and reject incomplete/over-budget analyses; disable automatic paid request retries. Isolate real vs MOCK prices and force mock analyses into dry-run. Atomically commit terminal broker state and ledger fill. Revalidate current marks, cash, positions and sector exposure before purchases; defer if quotes older than five minutes. Reserve settled shares before selling and defer while earlier orders remain unresolved. Added pure risk checks and unit tests. CI validates installation, typecheck, tests, lint and build.
+- **V1.2:** `npm run preflight` is read-only, requires kill switch, checks configuration, DB/admins, model visibility, dedicated empty paper account and SPY price access. Supabase Auth client initialization is not a real login test. Vercel project `benji-lab` created in team Grego with Vercel Auth protection and `KILL_SWITCH=true`, `ALLOW_MOCKS=false`. An attempted preview was classified as production by Vercel and was cancelled. No active production deployment, no paper trades. A new dedicated Supabase project requires organization selection and any applicable cost confirmation; never reuse an unrelated database.
+- **V1.3:** prompt v1.3.0 explicitly challenges investment theses. Optional `AI_COMMITTEE_ENABLED=true` runs a second, fresh-context critical review on weekly/manual analyses using the same model and shared cap. A failed review blocks proposals. Default false; decide configuration before starting the experiment, as changes affect methodology. Rallies REST research is opt-in (`RALLIES_RESEARCH_ENABLED=true`), captures up to five candidate ticker aggregates per day and uses only observations timestamped before the run. This is alternative sentiment data, not fundamental evidence. `RALLIES_BENCHMARK_ENABLED=true` captures external leaderboard payload separately and displays it without claiming matched-period performance. SPY remains the primary benchmark. Neither flags nor the Rallies credentials are enabled in deployment. `npm run rallies:discover` discovers the MCP catalog with approval required, no tool call approvals and no portfolio data. Exact tool allowlist, financial research mapping and normalized benchmark series require real provider responses before activation.
+
+### Release gates
+1. Review latest CI for this branch (not the historical Claude run). Resolve any failed checks. No release before green.
+2. Create a dedicated Supabase project; apply original migrations, verify RLS and login. Configure server variables in Vercel (not in GitHub or chat); preview first. Use a dedicated Alpaca paper account and a dedicated OpenAI project with a restricted budget; Rallies credentials optional.
+3. With kill switch on, execute preflight, then dry-run with real data and model. Reconcile measured usage against OpenAI billing; test tool catalog and real Rallies responses before enabling optional research.
+4. Revalidate partial fills, terminal status recovery, concurrent jobs/total budget, corporate actions and execution risk under real paper API responses. Current guard uses Alpaca IEX last trades; prices are not guaranteed fill prices, and it may defer illiquid securities. Do not equate the conservative application estimate with an absolute billing cap.
+5. Only after all release gates pass, deploy to production and explicitly start paper experiment. No live trading. V2 Family Lab and V3 Quant Lab are unchanged.
+
