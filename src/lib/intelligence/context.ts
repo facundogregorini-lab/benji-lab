@@ -38,7 +38,7 @@ export async function buildScreen(asOf: string): Promise<{ rows: ScreenRow[]; fu
     return {
       symbol: m.symbol,
       sector: m.sector,
-      price: priceFeatures(m.symbol, bySymbol.get(m.symbol) ?? []),
+      price: px?.date === asOf ? priceFeatures(m.symbol, bySymbol.get(m.symbol) ?? []) : null,
       fcfYield: v?.fcfYield ?? null,
       earningsYield: v?.earningsYield ?? null,
       operatingMargin: f?.derived.operatingMargin ?? null,
