@@ -16,6 +16,10 @@ import { getBroker } from "@/lib/brokers";
 import { sourcesInUse, priceSource } from "@/lib/intelligence/sources";
 import { replayLedger } from "@/lib/portfolio/ledger";
 import type { ExperimentConfig } from "./config";
+import { configForAgent,profileFor,eligibleAgents } from "./agent-routing";
+import { withParticipantAccount } from "./agent-accounts";
+import { calendarAround } from "@/lib/calendar/market";
+import { isRebalanceDay } from "@/lib/calendar/schedule";
 
 export interface AnalysisOptions {
   runType: "daily" | "weekly" | "monthly" | "manual";
@@ -24,6 +28,7 @@ export interface AnalysisOptions {
   isScheduledRebalance: boolean;
   forceDryRun?: boolean;
   actor?: string;
+  deadline?: number;
 }
 
 export function pricingFor(model: string): Pricing {
@@ -100,12 +105,21 @@ export async function runAnalysis(opts: AnalysisOptions) {
 async function runAnalysisLocked(opts: AnalysisOptions): Promise<Record<string,unknown>> {
   const exp = await getCurrentExperiment();
   if (!exp) throw new Error("No hay experimento creado");
-  const ais = (await getParticipants(exp.id)).filter((p) => p.kind === "ai_agent" && p.active !== false);
+  const {config}=await getConfig(exp.id);
+  const all=await getParticipants(exp.id);
+  const ais=eligibleAgents(all,config,opts.tradingDate);
+  if(exp.status==="draft"&&opts.forceDryRun)ais.push(...all.filter(p=>p.slug==="ai-main"&&!ais.some(a=>a.id===p.id)));
+  const days=opts.runType==="manual"?[]:await calendarAround(opts.tradingDate);
   if (!ais.length) throw new Error("No hay participantes IA");
   const results: Record<string, unknown> = {};
   for (const ai of ais) {
     try {
-      results[ai.slug] = await runAnalysisFor(ai, opts);
+      if(opts.deadline&&Date.now()>opts.deadline-90_000){results[ai.slug]={ok:false,error:"Presupuesto de tiempo agotado; reintentar rutina"};continue;}
+      const c=configForAgent(ai,config);
+      const rebalance=opts.runType==="manual"?opts.isScheduledRebalance:isRebalanceDay(days,opts.tradingDate,c.rebalance_frequency,ai.start_date);
+      if(opts.runType!=="manual"&&!rebalance&&c.analysis_frequency==="weekly_only"){results[ai.slug]={skipped:"Análisis sólo en rebalanceo"};continue;}
+      const localOpts={...opts,runType:opts.runType==="manual"?"manual" as const:rebalance?"weekly" as const:"daily" as const,isScheduledRebalance:rebalance};
+      results[ai.slug] = await withParticipantAccount(ai,config,()=>runAnalysisFor(ai,localOpts));
     } catch (e) {
       results[ai.slug] = { error: (e as Error).message };
     }
@@ -116,12 +130,13 @@ async function runAnalysisLocked(opts: AnalysisOptions): Promise<Record<string,u
 export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   const exp = (await getCurrentExperiment())!;
   const { version: settingsVersion, config: baseConfig } = await getConfig(exp.id);
-  const config = { ...baseConfig, model: modelFor(ai, baseConfig) };
+  const config = configForAgent(ai,baseConfig);
+  const profile=profileFor(ai,baseConfig);
 
   const useMockAgent = !flags.hasOpenAI();
   if (useMockAgent && !flags.mocksAllowed()) throw new Error("Falta OPENAI_API_KEY (y ALLOW_MOCKS no está habilitado)");
   const isMock = useMockAgent || exp.is_mock || priceSource().isMock;
-  const dryRun = Boolean(opts.forceDryRun || config.execution_mode === "dry_run" || exp.status !== "active" || !exp.start_date || opts.tradingDate < exp.start_date || (process.env.VERCEL === "1" && process.env.VERCEL_ENV !== "production") || isMock);
+  const dryRun = Boolean(opts.forceDryRun || config.execution_mode === "dry_run" || exp.status !== "active" || !exp.start_date || opts.tradingDate < exp.start_date || (ai.start_date!=null && opts.tradingDate<ai.start_date) || (process.env.VERCEL === "1" && process.env.VERCEL_ENV !== "production") || isMock);
 
   if (config.model !== env().OPENAI_MODEL) throw new Error("Modelo sin tarifas verificadas para este experimento");
   if (!config.agent_enabled && opts.runType !== "manual") return { skipped: "Agente suspendido en Settings" };
@@ -148,6 +163,9 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
     max_run_cost_usd: config.budget.max_run_cost_usd,
     is_scheduled_rebalance: opts.isScheduledRebalance,
     mock_agent: useMockAgent,
+    mandate:profile?.mandate??null,
+    strategy_id:profile?.id??"ai-main",
+    account_slot:profile?.account_slot??1,
     committee_enabled: weekly && !useMockAgent && env().AI_COMMITTEE_ENABLED === "true",
   };
 
@@ -246,7 +264,7 @@ async function analyze(
     if (!check.ok) throw new Error(`Modelo '${config.model}' no disponible en la cuenta de OpenAI: ${check.error}`);
     const r = await runInvestmentAgent({
       model: config.model,
-      instructions: systemPrompt({ runType: opts.runType, isScheduledRebalance: opts.isScheduledRebalance, limits }),
+      instructions: systemPrompt({ runType: opts.runType, isScheduledRebalance: opts.isScheduledRebalance, limits, mandate:profileFor(ai,config)?.mandate }),
       input: `Datos disponibles (JSON). Fecha de corte: ${opts.cutoffDate}.\n${inputJson}`,
       reasoningEffort: f.agentConfig.reasoning_effort as never,
       maxToolCalls: f.agentConfig.max_tool_calls,
@@ -318,7 +336,7 @@ async function analyze(
     const p = prices.get(s);
     if (p) priceMap.set(s, p.close);
   }
-  const useBroker = !f.dryRun && getBroker().isConfigured();
+  const useBroker = !f.isMock && getBroker().isConfigured();
   const fractionable = await fractionableMap(proposalSymbols, useBroker);
   const month = await aiCostForMonth(monthOf(nyDate()));
   const killSwitch = config.kill_switch || flags.hardKillSwitch();
