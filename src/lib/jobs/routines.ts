@@ -125,8 +125,8 @@ export async function runJob(job: JobName, ctx: JobContext) {
         const prices = await refreshPrices(ctx.today);
         const dividends = await syncDividends(addDays(ctx.today, -10));
         const reconciliation = await reconcile();
-        if(reconciliation.status!=="ok")throw new Error("Conciliación incompleta: no se guardan valuaciones inconsistentes");
-        const snapshots = await recordSnapshots(ctx.today);
+        const valid = new Set(Object.entries(reconciliation.results??{}).filter(([,r])=>r&&typeof r==="object"&&"status" in r&&r.status==="ok").map(([slug])=>slug));
+        const snapshots = await recordSnapshots(ctx.today,valid);
         if (reconciliation.status !== "ok" || Object.values(snapshots).some(s => s && typeof s === "object" && "skipped" in s)) throw new Error("Cierre incompleto: revisar valuación y conciliación");
         const ralliesBenchmark = Date.now() + 10_000 < ctx.deadline ? await captureRalliesBenchmark(ctx.today) : { skipped: "deadline" };
         return { prices, dividends, snapshots, reconciliation, ralliesBenchmark };
