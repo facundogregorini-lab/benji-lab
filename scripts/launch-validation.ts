@@ -45,7 +45,7 @@ async function main(){
  step="fundamentals";
  const shortlist=selectCandidates(scoreUniverse(inputs),12,new Set());
  const tickers=await fetchCompanyTickers();
- const enriched=[];
+ const enriched: (ReturnType<typeof selectCandidates>[number] & { latest_filed: string; missing: string[]; source: string })[]=[];
  for(const row of shortlist){
   const id=tickers.get(row.symbol);
   if(!id)continue;
