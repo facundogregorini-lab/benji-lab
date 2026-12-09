@@ -7,7 +7,7 @@ export const fredMacro: MacroSource = {
   id: "fred",
   series: MACRO_SERIES,
   isAvailable: () => flags.hasFred(),
-  async getSeries(seriesId) {
-    return (await fetchSeries(seriesId)).map((o) => ({ seriesId, date: o.date, value: o.value, realtimeStart: o.realtime_start }));
+  async getSeries(seriesId, asOf) {
+    return (await fetchSeries(seriesId, 15, asOf)).map((o) => ({ seriesId, date: o.date, value: o.value, realtimeStart: o.realtime_start }));
   },
 };
