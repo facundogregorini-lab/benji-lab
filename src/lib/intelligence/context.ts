@@ -23,7 +23,7 @@ export async function buildScreen(asOf: string): Promise<{ rows: ScreenRow[]; fu
     bySymbol.set(b.symbol, arr);
   }
   const raw = await getCloses(symbols, asOf, "raw");
-  const fundRows = await getLatestFundamentals(symbols);
+  const fundRows = await getLatestFundamentals(symbols, asOf);
   const fundamentals = new Map<string, FundamentalsData>();
   for (const [s, f] of fundRows) {
     const d = f.data as FundamentalsData;
@@ -77,7 +77,7 @@ export async function marketContext(asOf: string) {
   }
   const macro = await sql()<{ series_id: string; date: string; value: number }[]>`
     select distinct on (series_id) series_id, date, value from macro_observations
-    where date <= ${asOf} order by series_id, date desc`;
+    where date <= ${asOf} and realtime_start <= ${asOf} order by series_id, date desc`;
   return {
     benchmark_and_sectors: out,
     macro: macro.length
