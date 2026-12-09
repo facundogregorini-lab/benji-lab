@@ -91,9 +91,9 @@ export interface UniverseRow {
   index_weight: number | null;
 }
 
-export async function getLatestUniverse(): Promise<{ snapshotId: number; asOf: string; isMock: boolean; members: UniverseRow[] } | null> {
+export async function getLatestUniverse(asOf?: string): Promise<{ snapshotId: number; asOf: string; isMock: boolean; members: UniverseRow[] } | null> {
   const snap = await sql()<{ id: number; as_of: string; is_mock: boolean }[]>`
-    select id, as_of, is_mock from universe_snapshots order by as_of desc, id desc limit 1`;
+    select id, as_of, is_mock from universe_snapshots where is_mock = ${!flags.hasAlpaca() && flags.mocksAllowed()} ${asOf ? sql()`and as_of <= ${asOf}` : sql()``} order by as_of desc, id desc limit 1`;
   if (!snap[0]) return null;
   const members = await sql()<UniverseRow[]>`
     select symbol, name, sector, index_weight from universe_members where snapshot_id = ${snap[0].id} order by symbol`;
