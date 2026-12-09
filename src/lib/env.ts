@@ -29,6 +29,8 @@ const schema = z.object({
 
   SEC_USER_AGENT: z.string().optional(),
   FRED_API_KEY: z.string().optional(),
+  RALLIES_API_KEY: z.string().optional(),
+  AI_COMMITTEE_ENABLED: z.enum(["true", "false"]).default("false"),
 
   CRON_SECRET: z.string().optional(),
   // Forzado global: si es "true", ninguna orden nueva se envía (independiente de Settings).
