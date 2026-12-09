@@ -37,7 +37,7 @@ export function CompetitionChart({ points, series }: { points: Record<string, nu
     const days = RANGES.find((r) => r.id === range)!.days;
     const slice = Number.isFinite(days) ? points.slice(-(days + 1)) : points;
     const base: Record<string, number | null> = {};
-    for (const s of series) base[s.key] = (slice.find((p) => typeof p[s.key] === "number")?.[s.key] as number | undefined) ?? null;
+    for (const s of series) base[s.key] = range==="Todo" ? 1 : (slice.find((p) => typeof p[s.key] === "number")?.[s.key] as number | undefined) ?? null;
     return slice.map((p) => {
       const row: Record<string, number | string | null> = { date: p.date as string };
       for (const s of series) {
@@ -123,6 +123,7 @@ export function CompetitionChart({ points, series }: { points: Record<string, nu
           </LineChart>
         </ResponsiveContainer>
       </div>
+      <p className="mt-2 text-xs text-muted">Cada estrategia acumula rendimiento desde su inicio. El índice muestra su propia fecha de inicio; la comparación individual usa la ventana de cada agente.</p>
       <div role="group" aria-label="Período del rendimiento" className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
         {RANGES.map(r=><button key={r.id} type="button" onClick={()=>setRange(r.id)} aria-pressed={range===r.id} className={`min-h-11 rounded-full border px-3 text-sm font-medium ${range===r.id?"border-border-strong bg-panel-2 text-fg":"border-border text-muted hover:text-fg"}`}>{r.id}</button>)}
       </div>
