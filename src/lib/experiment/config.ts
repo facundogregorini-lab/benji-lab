@@ -16,6 +16,9 @@ export const researchConfigSchema = z.object({
  budget_fraction:z.number().min(.05).max(.5).default(.3),
 });
 export const riskConfigSchema = z.object({
+  position_limit_mode: z.enum(["fixed","model"]).optional(),
+  sector_limit_mode: z.enum(["fixed","model"]).optional(),
+  count_limit_mode: z.enum(["fixed","model"]).optional(),
   max_position_weight: z.number().min(0.01).max(1).default(0.2),
   max_sector_weight: z.number().min(0.05).max(1).default(0.4),
   max_positions: z.number().int().min(1).max(100).default(15),
