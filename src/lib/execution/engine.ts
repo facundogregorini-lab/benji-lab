@@ -51,20 +51,25 @@ export async function applyBrokerState(order: OrderRow, b: BrokerOrder, commissi
   const avg = b.filledAvgPrice;
   const slip = avg && order.reference_price ? ((avg - order.reference_price) / order.reference_price) * 1e4 * (order.side === "buy" ? 1 : -1) : null;
   const commission = avg ? (filledQty * avg * commissionBps) / 1e4 : 0;
-  await sql()`update orders set status = ${status}, broker_order_id = ${b.id}, filled_qty = ${filledQty}, filled_avg_price = ${avg},
-      filled_at = ${b.filledAt}, slippage_bps = ${slip}, commission = ${commission}, raw = ${sql().json(b.raw as never)}, updated_at = now()
-    where id = ${order.id}`;
-  if (status !== order.status) await event(order.id, status, { filled_qty: filledQty, avg });
-
-  if (TERMINAL.has(status) && filledQty > 0 && avg) {
-    const gross = filledQty * avg;
-    const amount = order.side === "buy" ? -(gross + commission) : gross - commission;
-    await sql()`insert into ledger_entries (participant_id, entry_type, symbol, qty, price, amount, occurred_at, trade_date, order_id, external_ref, note)
-      values (${order.participant_id}, ${order.side}, ${order.symbol}, ${order.side === "buy" ? filledQty : -filledQty}, ${avg}, ${amount},
-        ${b.filledAt ?? new Date().toISOString()}, ${nyDate(new Date(b.filledAt ?? Date.now()))}, ${order.id}, ${`fill:${b.id}`},
-        ${commission ? `Comisión simulada ${commissionBps} bps` : null})
-      on conflict (participant_id, external_ref) do nothing`;
-  }
+  // Serialize updates and commit the broker status together with its ledger entry.
+  await sql().begin(async (tx) => {
+    const [current] = await tx<{ status: string }[]>`select status from orders where id = ${order.id} for update`;
+    if (!current || TERMINAL.has(current.status)) return;
+    await tx`update orders set status = ${status}, broker_order_id = ${b.id}, filled_qty = ${filledQty}, filled_avg_price = ${avg},
+        filled_at = ${b.filledAt}, slippage_bps = ${slip}, commission = ${commission}, raw = ${tx.json(b.raw as never)}, updated_at = now()
+      where id = ${order.id}`;
+    if (status !== current.status) await tx`insert into order_events (order_id, status, payload) values (${order.id}, ${status}, ${tx.json({ filled_qty: filledQty, avg })})`;
+  
+    if (TERMINAL.has(status) && filledQty > 0 && avg) {
+      const gross = filledQty * avg;
+      const amount = order.side === "buy" ? -(gross + commission) : gross - commission;
+      await tx`insert into ledger_entries (participant_id, entry_type, symbol, qty, price, amount, occurred_at, trade_date, order_id, external_ref, note)
+        values (${order.participant_id}, ${order.side}, ${order.symbol}, ${order.side === "buy" ? filledQty : -filledQty}, ${avg}, ${amount},
+          ${b.filledAt ?? new Date().toISOString()}, ${nyDate(new Date(b.filledAt ?? Date.now()))}, ${order.id}, ${`fill:${b.id}`},
+          ${commission ? `Comisión simulada ${commissionBps} bps` : null})
+        on conflict (participant_id, external_ref) do nothing`;
+    }
+  });
   return status;
 }
 
@@ -157,7 +162,7 @@ async function executeFor(broker: BrokerAdapter, experimentId: string, participa
   // Órdenes de la IA: sólo las de decisiones de hoy. Manuales: las creadas hoy (hora NY).
   const pending = await sql()<OrderRow[]>`
     select o.* from orders o left join decisions d on d.id = o.decision_id
-    where o.participant_id = ${participantId} and o.broker = ${broker.id} and o.status = 'pending'
+    where o.participant_id = ${participantId} and o.broker = ${broker.id} and o.status = 'pending' and not o.is_mock
       and ((o.origin = 'agent' and d.trading_date = ${tradingDate})
         or (o.origin = 'manual' and (o.created_at at time zone 'America/New_York')::date = ${tradingDate}))
     order by case when o.side = 'sell' then 0 else 1 end, o.created_at`;
