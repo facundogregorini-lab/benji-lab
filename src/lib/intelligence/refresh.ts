@@ -1,6 +1,9 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { sql } from "@/lib/db";
+import { listActiveUsEquities } from "@/lib/integrations/alpaca/trading";
+import { filterInvestableUniverse } from "./investable-universe";
+import { flags } from "@/lib/env";
 import { addDays } from "@/lib/calendar/time";
 import { fetchSp500Universe, SECTOR_ETFS } from "@/lib/integrations/ssga/universe";
 import { fundamentalsSource, macroSources, newsSources, priceSource } from "./sources";
@@ -12,17 +15,20 @@ export const CONTEXT_ETFS = [BENCHMARK, ...Object.keys(SECTOR_ETFS)];
 // ------------------------------------------------------------------ universo
 
 export async function refreshUniverse() {
-  const res = await fetchSp500Universe();
+  const raw = await fetchSp500Universe();
+  const res = flags.hasAlpaca() ? filterInvestableUniverse(raw, await listActiveUsEquities()) : { ...raw, excluded: [] };
+  if (!flags.hasAlpaca() && !flags.mocksAllowed()) throw new Error("No broker catalog configured");
+  const excluded = res.excluded;
   const content = res.members.map((m) => `${m.symbol}|${m.sector}`).sort().join("\n");
   const hash = createHash("sha256").update(content).digest("hex");
   const prev = await getLatestUniverse();
   const exists = await sql()`select 1 from universe_snapshots where as_of = ${res.asOf} and content_hash = ${hash}`;
-  if (exists.length) return { asOf: res.asOf, changed: false, count: res.members.length, unmatched: res.unmatched };
+  if (exists.length) return { asOf: res.asOf, changed: false, count: res.members.length, unmatched: res.unmatched, excluded };
 
   await sql().begin(async (tx) => {
     const [snap] = await tx<{ id: number }[]>`
       insert into universe_snapshots (as_of, source, source_urls, member_count, content_hash)
-      values (${res.asOf}, 'ssga:SPY+SelectSectorSPDR', ${tx.json(res.sourceUrls)}, ${res.members.length}, ${hash})
+      values (${res.asOf}, 'ssga:SPY+SelectSectorSPDR+alpaca:activeTradable', ${tx.json(res.sourceUrls)}, ${res.members.length}, ${hash})
       returning id`;
     for (let i = 0; i < res.members.length; i += 500) {
       const chunk = res.members.slice(i, i + 500).map((m) => ({ snapshot_id: snap.id, ...m }));
@@ -40,7 +46,7 @@ export async function refreshUniverse() {
       await logMethodologyChange(exp.id, "universe", `Cambio de composición del S&P 500 al ${res.asOf}: +[${added.join(", ")}] −[${removed.join(", ")}]`, "system:universe-refresh", { removed }, { added });
     }
   }
-  return { asOf: res.asOf, changed: true, count: res.members.length, unmatched: res.unmatched };
+  return { asOf: res.asOf, changed: true, count: res.members.length, unmatched: res.unmatched, excluded };
 }
 
 export async function universeSymbols(): Promise<string[]> {
