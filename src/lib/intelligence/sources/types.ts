@@ -65,7 +65,7 @@ export interface MacroSource {
   readonly id: string;
   readonly series: Record<string, string>;
   isAvailable(): boolean;
-  getSeries(seriesId: string): Promise<MacroObservation[]>;
+  getSeries(seriesId: string, asOf?: string): Promise<MacroObservation[]>;
 }
 
 /**
