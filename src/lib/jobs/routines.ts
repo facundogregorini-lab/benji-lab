@@ -110,6 +110,7 @@ export async function runJob(job: JobName, ctx: JobContext) {
         if (!exp || exp.status !== "active" || !exp.start_date || ctx.today < exp.start_date) return { skipped: "Experimento no activo" };
         const result = await executePendingOrders(ctx.today);
         const synced = cfg ? await syncOpenOrders(cfg.simulated_commission_bps) : 0;
+        if(Object.values(result).some(v=>v&&typeof v==="object"&&"error" in v))throw Error("Una o más cuentas paper no pudieron ejecutarse; revisar auditoría");
         return { result, synced };
       });
 
@@ -123,8 +124,9 @@ export async function runJob(job: JobName, ctx: JobContext) {
         if (cfg) await syncOpenOrders(cfg.simulated_commission_bps);
         const prices = await refreshPrices(ctx.today);
         const dividends = await syncDividends(addDays(ctx.today, -10));
-        const snapshots = await recordSnapshots(ctx.today);
         const reconciliation = await reconcile();
+        if(reconciliation.status!=="ok")throw new Error("Conciliación incompleta: no se guardan valuaciones inconsistentes");
+        const snapshots = await recordSnapshots(ctx.today);
         if (reconciliation.status !== "ok" || Object.values(snapshots).some(s => s && typeof s === "object" && "skipped" in s)) throw new Error("Cierre incompleto: revisar valuación y conciliación");
         const ralliesBenchmark = Date.now() + 10_000 < ctx.deadline ? await captureRalliesBenchmark(ctx.today) : { skipped: "deadline" };
         return { prices, dividends, snapshots, reconciliation, ralliesBenchmark };
