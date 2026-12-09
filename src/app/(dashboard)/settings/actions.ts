@@ -6,6 +6,7 @@ import { requireAdmin } from "@/lib/auth/server";
 import { sql } from "@/lib/db";
 import { flags } from "@/lib/env";
 import { getConfig, getCurrentExperiment, saveConfig } from "@/lib/data/repo";
+import { checkModel } from "@/lib/experiment/agent-accounts";
 import { activateAgent } from "@/lib/experiment/activate-agent";
 import { agentProfileSchema, experimentConfigSchema } from "@/lib/experiment/config";
 import { addParticipant, ensureExperiment, startExperiment } from "@/lib/experiment/lifecycle";
@@ -62,7 +63,7 @@ export async function saveSettingsAction(_: ActionState, fd: FormData): Promise<
   return guard(async (actor) => {
     const exp = await getCurrentExperiment();
     if (!exp) throw new Error("No existe experimento");
-    const { config } = await getConfig(exp.id);
+    const { config,version } = await getConfig(exp.id);
     const next = experimentConfigSchema.parse({
       ...config,
       agent_enabled: fd.get("agent_enabled") === "on",
@@ -85,12 +86,13 @@ export async function saveSettingsAction(_: ActionState, fd: FormData): Promise<
       budget: { ...config.budget, monthly_limit_usd: num(fd, "monthly_limit_usd"), max_run_cost_usd: num(fd, "max_run_cost_usd") },
     });
     if (next.model !== config.model && flags.hasOpenAI()) {
+      checkModel(next.model);
       const v = await verifyModel(next.model);
       if (!v.ok) throw new Error(`El modelo "${next.model}" no está disponible en la API: ${v.error}`);
     }
     const reason = String(fd.get("reason") ?? "").trim();
     if (exp.status === "active" && !reason) throw new Error("Con el experimento activo, todo cambio requiere un motivo (queda en el registro metodológico)");
-    return saveConfig(exp.id, next, actor, reason || "Ajuste previo al inicio");
+    return saveConfig(exp.id, next, actor, reason || "Ajuste previo al inicio",version);
   }, () => "Configuración guardada como nueva versión");
 }
 
@@ -98,8 +100,8 @@ export async function toggleKillSwitchAction(_?: ActionState, __?: FormData): Pr
   return guard(async (actor) => {
     const exp = await getCurrentExperiment();
     if (!exp) throw new Error("No existe experimento");
-    const { config } = await getConfig(exp.id);
-    await saveConfig(exp.id, { ...config, kill_switch: !config.kill_switch }, actor, config.kill_switch ? "Kill switch desactivado" : "Kill switch ACTIVADO");
+    const { config,version } = await getConfig(exp.id);
+    await saveConfig(exp.id, { ...config, kill_switch: !config.kill_switch }, actor, config.kill_switch ? "Kill switch desactivado" : "Kill switch ACTIVADO",version);
     return !config.kill_switch;
   }, (on) => (on ? "Kill switch activado: no se envían órdenes" : "Kill switch desactivado"));
 }
@@ -109,7 +111,7 @@ export async function saveAgentProfileAction(_: ActionState, fd: FormData): Prom
     await throttle("agent-profile:"+actor, 2);
     const exp=await getCurrentExperiment();
     if(!exp) throw Error("No existe experimento");
-    const {config}=await getConfig(exp.id);
+    const {config,version}=await getConfig(exp.id);
     const id=String(fd.get("profile_id")??"");
     const existing=config.agent_profiles.find(p=>p.id===id);
     if(id&&!existing) throw Error("Estrategia no encontrada");
@@ -124,11 +126,12 @@ export async function saveAgentProfileAction(_: ActionState, fd: FormData): Prom
       analysis_frequency:String(fd.get("analysis_frequency")),
       rebalance_frequency:String(fd.get("rebalance_frequency")),
       max_run_cost_usd:num(fd,"max_run_cost_usd")||1,
+      monthly_limit_usd:num(fd,"agent_monthly_limit_usd")||10,
       status:"draft",
     });
     if(config.agent_profiles.some(p=>p.id!==profile.id&&p.name.toLowerCase()===profile.name.toLowerCase()))throw Error("Ya existe una estrategia con ese nombre");
     const profiles=existing?config.agent_profiles.map(p=>p.id===profile.id?profile:p):[...config.agent_profiles,profile];
-    return saveConfig(exp.id,{...config,agent_profiles:profiles},actor,"Estrategia en borrador: "+profile.name);
+    return saveConfig(exp.id,{...config,agent_profiles:profiles},actor,"Estrategia en borrador: "+profile.name,version);
   },()=> "Estrategia guardada en borrador. No se programan análisis ni órdenes.");
 }
 
