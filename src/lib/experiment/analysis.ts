@@ -1,5 +1,5 @@
 import "server-only";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { sql, logError } from "@/lib/db";
 import { env, flags } from "@/lib/env";
 import { getConfig, getCurrentExperiment, getLatestUniverse, getParticipants, aiCostForMonth, logMethodologyChange, type Participant } from "@/lib/data/repo";
@@ -90,6 +90,14 @@ export function modelFor(p: Participant, config: ExperimentConfig) {
 
 /** Corre el análisis para cada participante IA activo (cada uno es independiente). */
 export async function runAnalysis(opts: AnalysisOptions) {
+  const token = randomUUID();
+  const lock = await sql()`insert into data_cache (key,value,source,expires_at) values ('lock:agent-analysis', ${sql().json({token})}, 'analysis-lock', now()+interval '15 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
+  if (!lock.length) return { skipped: "Ya hay un análisis en curso" };
+  try { return await runAnalysisLocked(opts); }
+  finally { await sql()`update data_cache set expires_at=now() where key='lock:agent-analysis' and value->>'token'=${token}`; }
+}
+
+async function runAnalysisLocked(opts: AnalysisOptions): Promise<Record<string,unknown>> {
   const exp = await getCurrentExperiment();
   if (!exp) throw new Error("No hay experimento creado");
   const ais = (await getParticipants(exp.id)).filter((p) => p.kind === "ai_agent" && p.active !== false);
@@ -113,8 +121,9 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   const useMockAgent = !flags.hasOpenAI();
   if (useMockAgent && !flags.mocksAllowed()) throw new Error("Falta OPENAI_API_KEY (y ALLOW_MOCKS no está habilitado)");
   const isMock = useMockAgent || exp.is_mock || priceSource().isMock;
-  const dryRun = Boolean(opts.forceDryRun || config.execution_mode === "dry_run" || exp.status !== "active" || isMock);
+  const dryRun = Boolean(opts.forceDryRun || config.execution_mode === "dry_run" || exp.status !== "active" || !exp.start_date || opts.tradingDate < exp.start_date || (process.env.VERCEL === "1" && process.env.VERCEL_ENV !== "production") || isMock);
 
+  if (config.model !== env().OPENAI_MODEL) throw new Error("Modelo sin tarifas verificadas para este experimento");
   if (!config.agent_enabled && opts.runType !== "manual") return { skipped: "Agente suspendido en Settings" };
 
   // Presupuesto mensual estricto.
@@ -343,7 +352,7 @@ async function analyze(
       values (${ev.decisionId}, ${runId}, ${settingsVersion}, ${ev.approved}, ${ev.side}, ${Math.round(ev.proposedNotional * 100) / 100},
         ${ev.order?.notional ?? null}, ${ev.order?.qty ?? null}, ${sql().json(ev.reasons as never)}, ${sql().json(ev.checks as never)})
       returning id`;
-    if (ev.order) {
+    if (ev.order && !f.dryRun) {
       const o = ev.order;
       // Compras fraccionables: por monto (notional). Ventas y no fraccionables: por cantidad.
       const byQty = o.side === "sell" || !(fractionable.get(o.symbol) ?? false);
