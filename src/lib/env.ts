@@ -13,6 +13,8 @@ const schema = z.object({
   NEXT_PUBLIC_SUPABASE_URL: z.string().optional(),
   NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().optional(),
   ADMIN_EMAILS: z.string().default(""),
+  NEON_AUTH_BASE_URL: z.string().optional(),
+  NEON_AUTH_COOKIE_SECRET: z.string().optional(),
 
   OPENAI_API_KEY: z.string().optional(),
   OPENAI_MODEL: z.string().default("gpt-6.2-astra"),
@@ -63,6 +65,7 @@ export const flags = {
   hasDatabase: () => Boolean(env().DATABASE_URL),
   hasSec: () => Boolean(env().SEC_USER_AGENT),
   hasFred: () => Boolean(env().FRED_API_KEY),
+  hasNeonAuth: () => Boolean(env().NEON_AUTH_BASE_URL && (env().NEON_AUTH_COOKIE_SECRET?.length ?? 0) >= 32),
   hasSupabaseAuth: () => Boolean(env().NEXT_PUBLIC_SUPABASE_URL && env().NEXT_PUBLIC_SUPABASE_ANON_KEY),
 };
 
