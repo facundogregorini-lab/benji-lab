@@ -12,7 +12,7 @@ import { MACRO_SERIES } from "@/lib/integrations/fred";
 const r4 = (x: number | null | undefined) => (x == null || !Number.isFinite(x) ? null : Math.round(x * 10_000) / 10_000);
 
 export async function buildScreen(asOf: string): Promise<{ rows: ScreenRow[]; fundamentals: Map<string, FundamentalsData>; prices: Map<string, { close: number; date: string }> }> {
-  const u = await getLatestUniverse();
+  const u = await getLatestUniverse(asOf);
   if (!u) throw new Error("Universo no disponible");
   const symbols = u.members.map((m) => m.symbol);
   const bars = await getBars(symbols, addDays(asOf, -400), asOf, "all");
