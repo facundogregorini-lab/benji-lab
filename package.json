@@ -11,6 +11,7 @@
     "typecheck": "next typegen && tsc --noEmit",
     "db:migrate": "node --env-file-if-exists=.env.local --conditions=react-server --import tsx scripts/migrate.ts",
     "dry-run": "node --env-file-if-exists=.env.local --conditions=react-server --import tsx scripts/dry-run.ts",
+    "rallies:discover": "node --env-file-if-exists=.env.local --conditions=react-server --import tsx scripts/rallies-mcp-discover.ts",
     "preflight": "node --env-file-if-exists=.env.local --conditions=react-server --import tsx scripts/preflight.ts",
     "demo:seed": "node --env-file-if-exists=.env.local --conditions=react-server --import tsx scripts/demo-seed.ts"
   },
