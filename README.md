@@ -19,6 +19,8 @@ OpenAI Responses API · Alpaca Paper Trading + Market Data · SEC EDGAR · FRED 
 | E. Métricas y significancia | `src/lib/metrics` |
 | F. Registro del experimento (append-only) | `supabase/migrations` |
 | Competencia multi-participante y cartera manual | `src/lib/experiment/lifecycle.ts`, `src/lib/portfolio/manual.ts` |
+| Adaptadores de broker (Alpaca paper; IBKR a futuro) | `src/lib/brokers` |
+| Fuentes de inteligencia intercambiables (Rallies MCP a futuro) | `src/lib/intelligence/sources` |
 
 ## Puesta en marcha
 1. Crear un proyecto en Supabase y completar `.env.local` a partir de `.env.example`.
@@ -58,6 +60,10 @@ vez por día con ±59 min de precisión; Pro da precisión al minuto.
 `npm run dev` · `npm run build` · `npm test` · `npm run typecheck` · `npm run lint` · `npm run db:migrate` ·
 `npm run dry-run` · `npm run demo:seed`
 
+## Estado del desarrollo
+Ver [HANDOFF.md](./HANDOFF.md): decisiones, pruebas, pendientes, errores conocidos y cómo extender.
+
 ## Pendiente / fuera de alcance del MVP
 - Participantes de otros proveedores (p. ej. Claude/Anthropic): el esquema los admite (`participants.provider`),
   pero hoy sólo está implementado el proveedor OpenAI.
+- Interactive Brokers, Rallies MCP y multiusuario/mandatos: preparados (interfaces y esquema), no implementados.
