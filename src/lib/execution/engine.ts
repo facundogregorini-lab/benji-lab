@@ -2,10 +2,13 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { sql, logError } from "@/lib/db";
 import { flags } from "@/lib/env";
-import { getConfig, getCurrentExperiment, getLedger, getParticipants, getLatestUniverse } from "@/lib/data/repo";
+import { getConfig, getCurrentExperiment, getLedger, getParticipants, getLatestUniverse, type Participant } from "@/lib/data/repo";
 import { replayLedger } from "@/lib/portfolio/ledger";
 import { getBroker, BrokerRejection, type BrokerAdapter, type BrokerOrder } from "@/lib/brokers";
 import { sleep } from "@/lib/http";
+import { configForAgent,eligibleAgents } from "@/lib/experiment/agent-routing";
+import { withParticipantAccount } from "@/lib/experiment/agent-accounts";
+import { getAccount,listOrders } from "@/lib/integrations/alpaca/trading";
 import { nyDate } from "@/lib/calendar/time";
 import { getLatestTrades } from "@/lib/integrations/alpaca/data";
 import { executionBuyCheck, isFreshExecutionPrice, type ExecutionHolding } from "@/lib/risk/execution-check";
@@ -114,9 +117,9 @@ async function submitOne(broker: BrokerAdapter, order: OrderRow, availableCash: 
 }
 
 /** Sincroniza órdenes abiertas con el broker. */
-export async function syncOpenOrders(commissionBps: number, broker: BrokerAdapter = getBroker()) {
+async function syncParticipantOrders(participantId:string,commissionBps: number, broker: BrokerAdapter = getBroker()) {
   const open = await sql()<OrderRow[]>`
-    select * from orders where broker = ${broker.id} and status in ('submitted','accepted','partially_filled')`;
+    select * from orders where participant_id=${participantId} and broker = ${broker.id} and status in ('submitted','accepted','partially_filled')`;
   for (const o of open) {
     try {
       const b = o.broker_order_id ? await broker.getOrder(o.broker_order_id) : await broker.getOrderByClientId(o.client_order_id);
@@ -128,10 +131,18 @@ export async function syncOpenOrders(commissionBps: number, broker: BrokerAdapte
   return open.length;
 }
 
-async function waitForFills(broker: BrokerAdapter, ids: string[], commissionBps: number, timeoutMs: number) {
+export async function syncOpenOrders(commissionBps:number) {
+  const exp=await getCurrentExperiment(); if(!exp)return 0;
+  const {config}=await getConfig(exp.id);
+  let total=0;
+  for(const p of eligibleAgents(await getParticipants(exp.id),config,nyDate())) total+=await withParticipantAccount(p,config,()=>syncParticipantOrders(p.id,commissionBps));
+  return total;
+}
+
+async function waitForFills(participantId:string,broker: BrokerAdapter, ids: string[], commissionBps: number, timeoutMs: number) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    await syncOpenOrders(commissionBps, broker);
+    await syncParticipantOrders(participantId,commissionBps, broker);
     const pending = await sql()<{ n: number }[]>`select count(*)::int as n from orders where id = any(${ids}) and status in ('submitted','accepted','partially_filled')`;
     if (pending[0].n === 0) return true;
     await sleep(3000);
@@ -169,18 +180,24 @@ async function executePendingOrdersLocked(tradingDate: string) {
   const clock = await broker.getClock();
   if (!clock.isOpen) return { skipped: "Mercado cerrado" };
 
-  const traders = (await getParticipants(exp.id)).filter((p) => p.kind !== "passive_benchmark" && p.active !== false);
-  if (traders.length !== 1 || traders[0].slug !== "ai-main") return { skipped: "Cuenta paper dedicada exclusivamente a Astra durante V1.3" };
-  await syncOpenOrders(config.simulated_commission_bps, broker);
-  const check = await reconcile(broker);
-  if (check.status !== "ok") return { skipped: "Conciliación del broker no válida" };
-  const out: Record<string, unknown> = {};
-  for (const p of traders) out[p.slug] = await executeFor(broker, exp.id, p.id, tradingDate, config);
+  const traders=eligibleAgents(await getParticipants(exp.id),config,tradingDate);
+  const out:Record<string,unknown>={};
+  for(const p of traders){
+    try{
+      out[p.slug]=await withParticipantAccount(p,config,async()=>{
+        const local=configForAgent(p,config);
+        await syncParticipantOrders(p.id,local.simulated_commission_bps,broker);
+        const check=await reconcileParticipant(p,broker);
+        if(check.status!=="ok")return {skipped:"Conciliación de la cuenta no válida"};
+        return executeFor(broker,exp.id,p.id,tradingDate,local);
+      });
+    }catch(e){await logError("execution.agent",e,{participant:p.id});out[p.slug]={error:"Cuenta no disponible o ejecución fallida"};}
+  }
   return out;
 }
 
 async function executeFor(broker: BrokerAdapter, experimentId: string, participantId: string, tradingDate: string, config: Awaited<ReturnType<typeof getConfig>>["config"]) {
-  await syncOpenOrders(config.simulated_commission_bps, broker);
+  await syncParticipantOrders(participantId,config.simulated_commission_bps,broker);
   const unresolved = await sql()`select 1 from orders where participant_id = ${participantId} and status in ('submitted','accepted','partially_filled') limit 1`;
   if (unresolved.length) return { submitted: 0, skipped: "Órdenes anteriores todavía sin conciliar" };
   // Órdenes de la IA: sólo las de decisiones de hoy. Manuales: las creadas hoy (hora NY).
@@ -213,7 +230,7 @@ async function executeFor(broker: BrokerAdapter, experimentId: string, participa
       availableQty.set(o.symbol, (availableQty.get(o.symbol) ?? 0) - o.qty);
     } else result.rejected++;
   }
-  if (sells.length && !(await waitForFills(broker, sells.map((s) => s.id), config.simulated_commission_bps, 90_000))) return { ...result, skipped: "Ventas aún pendientes" };
+  if (sells.length && !(await waitForFills(participantId,broker, sells.map((s) => s.id), config.simulated_commission_bps, 90_000))) return { ...result, skipped: "Ventas aún pendientes" };
   if (!buys.length || result.killSwitch) return result;
 
   // Conservative live marks and reserved projected exposures, separate from the agent's historical marks.
@@ -234,7 +251,9 @@ async function executeFor(broker: BrokerAdapter, experimentId: string, participa
     return { ...result, skipped: "Cotizaciones de cartera vencidas" };
   }
   const holdings: ExecutionHolding[] = openPositions.map(p => ({ symbol: p.symbol, value: p.qty * quotes[p.symbol].p, sector: sectors.get(p.symbol) ?? "Unknown" }));
-  let available = book.cash;
+  const account=await getAccount();
+  if(account.status!=="ACTIVE"||account.account_blocked||account.trading_blocked||!Number.isFinite(Number(account.cash))||Number(account.cash)<0)return {...result,skipped:"Cuenta paper no operativa"};
+  let available = Math.min(book.cash,Number(account.cash));
 
   for (const o of buys) {
     if (result.killSwitch || (await killSwitchOn(experimentId))) {
@@ -261,68 +280,74 @@ async function executeFor(broker: BrokerAdapter, experimentId: string, participa
       holdings.push({ symbol: o.symbol, value: amount, sector });
     } else result.rejected++;
   }
-  if (buys.length) await waitForFills(broker, buys.map((b) => b.id), config.simulated_commission_bps, 60_000);
+  if (buys.length) await waitForFills(participantId,broker, buys.map((b) => b.id), config.simulated_commission_bps, 60_000);
   return result;
 }
 
-/** Cancela órdenes abiertas (uso manual desde Settings, no automático). */
-export async function cancelOpenOrders(broker: BrokerAdapter = getBroker()) {
-  const open = await sql()<OrderRow[]>`select * from orders where broker = ${broker.id} and status in ('submitted','accepted','partially_filled') and broker_order_id is not null`;
-  for (const o of open) await broker.cancelOrder(o.broker_order_id!);
-  return open.length;
+/** Cancel only local orders in their verified dedicated paper account. */
+export async function cancelOpenOrders() {
+  const exp=await getCurrentExperiment(); if(!exp)return 0;
+  const {config}=await getConfig(exp.id);
+  let total=0;
+  for(const p of eligibleAgents(await getParticipants(exp.id),config,nyDate())){
+    total+=await withParticipantAccount(p,config,async()=>{
+      const broker=getBroker();
+      const open=await sql()<OrderRow[]>`select * from orders where participant_id=${p.id} and broker=${broker.id} and status in ('submitted','accepted','partially_filled') and broker_order_id is not null`;
+      for(const o of open)await broker.cancelOrder(o.broker_order_id!);
+      return open.length;
+    });
+  }
+  return total;
 }
-
-/**
- * Conciliación: la suma de posiciones internas de todos los participantes que operan en la cuenta
- * paper debe coincidir con las posiciones del broker (cuenta dedicada al experimento).
- */
-export async function reconcile(broker: BrokerAdapter = getBroker()) {
-  const exp = await getCurrentExperiment();
-  if (!exp || exp.status !== "active" || !broker.isConfigured()) return { status: "skipped" };
-  const traders = (await getParticipants(exp.id)).filter((p) => p.kind !== "passive_benchmark");
-  const internal = new Map<string, number>();
-  for (const p of traders) {
-    for (const [s, pos] of replayLedger(await getLedger(p.id)).positions) if (pos.qty > 0) internal.set(s, (internal.get(s) ?? 0) + pos.qty);
-  }
-  const positions = await broker.getPositions();
-  const bmap = new Map(positions.map((p) => [p.symbol, p.qty]));
-  const diffs: { symbol: string; internal: number; broker: number }[] = [];
-  for (const s of new Set([...internal.keys(), ...bmap.keys()])) {
-    const a = internal.get(s) ?? 0;
-    const b = bmap.get(s) ?? 0;
-    if (Math.abs(a - b) > 1e-6) diffs.push({ symbol: s, internal: a, broker: b });
-  }
-  const status = diffs.length ? "mismatch" : "ok";
-  const main = traders.find((p) => p.slug === "ai-main") ?? traders[0];
-  await sql()`insert into reconciliations (participant_id, status, diffs, broker_snapshot)
-    values (${main.id}, ${status}, ${sql().json(diffs as never)}, ${sql().json({ broker: broker.id, positions } as never)})`;
-  return { status, diffs };
+async function reconcileParticipant(p:Participant,broker:BrokerAdapter){
+ const internal=new Map<string,number>();
+ for(const [s,pos] of replayLedger(await getLedger(p.id)).positions)if(pos.qty>0)internal.set(s,pos.qty);
+ const positions=await broker.getPositions();
+ const bmap=new Map(positions.map(p=>[p.symbol,p.qty]));
+ const diffs:{symbol:string;internal:number;broker:number}[]=[];
+ for(const s of new Set([...internal.keys(),...bmap.keys()])){
+  const a=internal.get(s)??0,b=bmap.get(s)??0;
+  if(Math.abs(a-b)>1e-6)diffs.push({symbol:s,internal:a,broker:b});
+ }
+ // Untracked orders must never consume the dedicated paper account's balance.
+ const brokerOpen=await listOrders({status:"open"});
+ const local=await sql()< {client_order_id:string}[]>`select client_order_id from orders where participant_id=${p.id} and status in ('pending','submitted','accepted','partially_filled')`;
+ const known=new Set(local.map(o=>o.client_order_id));
+ const unknown=brokerOpen.filter(o=>!known.has(o.client_order_id)).length;
+ const status=diffs.length||unknown?"mismatch":"ok";
+ await sql()`insert into reconciliations(participant_id,status,diffs,broker_snapshot) values(${p.id},${status},${sql().json(diffs as never)},${sql().json({broker:broker.id,positions,unknown_orders:unknown} as never)})`;
+ return {status,diffs,unknown};
 }
-
-/**
- * Dividendos informados por el broker. Se reparten entre participantes en proporción a sus
- * acciones internas sobre las acciones de la actividad (cuenta dedicada → suma = 100%).
+export async function reconcile(){
+ const exp=await getCurrentExperiment();
+ if(!exp||exp.status!=="active"||!getBroker().isConfigured())return {status:"skipped"};
+ const {config}=await getConfig(exp.id);
+ const results:Record<string,unknown>={};let ok=true;
+ const parts=eligibleAgents(await getParticipants(exp.id),config,nyDate());
+ for(const p of parts){
+  try{const r=await withParticipantAccount(p,config,()=>reconcileParticipant(p,getBroker()));results[p.slug]=r;if(r.status!=="ok")ok=false;}
+  catch(e){ok=false;await logError("reconcile.agent",e,{participant:p.id});results[p.slug]={status:"error"};}
+ }
+ return {status:ok&&parts.length?"ok":"mismatch",results};
+}
+/** A dedicated account's dividend activity belongs exclusively to its participant.
+ * Alpaca paper may not provide dividends; absence is not an invented cash flow.
  */
-export async function syncDividends(sinceDate: string, broker: BrokerAdapter = getBroker()) {
-  const exp = await getCurrentExperiment();
-  if (!exp || exp.status !== "active" || !broker.isConfigured()) return { stored: 0 };
-  const traders = (await getParticipants(exp.id)).filter((p) => p.kind !== "passive_benchmark");
-  const books = new Map<string, ReturnType<typeof replayLedger>>();
-  for (const p of traders) books.set(p.id, replayLedger(await getLedger(p.id)));
-  const acts = await broker.getDividends(sinceDate);
-  let stored = 0;
-  for (const a of acts) {
-    for (const p of traders) {
-      const q = books.get(p.id)!.positions.get(a.symbol)?.qty ?? 0;
-      if (q <= 0) continue;
-      const share = Math.min(1, q / a.qty);
-      const amount = a.netAmount * share;
-      const r = await sql()`insert into ledger_entries (participant_id, entry_type, symbol, qty, price, amount, occurred_at, trade_date, external_ref, note)
-        values (${p.id}, 'dividend', ${a.symbol}, null, ${a.perShare}, ${amount},
-          ${`${a.date}T16:00:00Z`}, ${a.date}, ${`div:${broker.id}:${a.id}`}, ${`Dividendo ${broker.label} (proporción ${share.toFixed(4)})`})
-        on conflict (participant_id, external_ref) do nothing`;
-      stored += r.count;
-    }
-  }
-  return { stored };
+export async function syncDividends(sinceDate:string){
+ const exp=await getCurrentExperiment();
+ if(!exp||exp.status!=="active")return {stored:0};
+ const {config}=await getConfig(exp.id);let stored=0;
+ for(const p of eligibleAgents(await getParticipants(exp.id),config,nyDate())){
+  stored+=await withParticipantAccount(p,config,async()=>{
+    const broker=getBroker(),acts=await broker.getDividends(sinceDate);let count=0;
+    for(const a of acts){
+      if(!p.start_date||a.date<p.start_date||!Number.isFinite(a.netAmount)||a.netAmount<=0)continue;
+      const r=await sql()`insert into ledger_entries(participant_id,entry_type,symbol,qty,price,amount,occurred_at,trade_date,external_ref,note)
+       values(${p.id},'dividend',${a.symbol},null,${a.perShare},${a.netAmount},${a.date+"T16:00:00Z"},${a.date},${"div:"+broker.id+":"+a.id},'Dividendo informado por cuenta paper dedicada')
+       on conflict(participant_id,external_ref) do nothing`;
+      count+=r.count;
+    }return count;
+  });
+ }
+ return {stored};
 }
