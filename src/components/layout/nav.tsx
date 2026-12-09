@@ -8,7 +8,7 @@ const LINKS = [
  {href:"/",label:"Resumen",icon:LayoutDashboard},
  {href:"/portfolio",label:"Cartera",icon:Wallet},
  {href:"/intelligence",label:"Análisis",icon:Brain},
- {href:"/transactions",label:"Operaciones",icon:ArrowLeftRight},
+ {href:"/transactions",label:"Órdenes",icon:ArrowLeftRight},
  {href:"/journal",label:"Historial",icon:BookOpen},
  {href:"/experiment",label:"Metodología",icon:FlaskConical},
  {href:"/settings",label:"Ajustes",icon:Settings},
