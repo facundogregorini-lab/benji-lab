@@ -16,6 +16,7 @@
     "demo:seed": "node --env-file-if-exists=.env.local --conditions=react-server --import tsx scripts/demo-seed.ts"
   },
   "dependencies": {
+    "@neon/auth": "0.8.2",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.120.0",
     "class-variance-authority": "^0.7.1",
