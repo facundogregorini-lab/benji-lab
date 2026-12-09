@@ -2,7 +2,7 @@
  * Prompt del agente. Cualquier cambio de texto DEBE incrementar PROMPT_VERSION: el sistema
  * registra automáticamente el cambio de metodología cuando detecta una versión nueva.
  */
-export const PROMPT_VERSION = "1.0.0";
+export const PROMPT_VERSION = "1.3.0";
 
 export function systemPrompt(p: {
   runType: "daily" | "weekly" | "monthly" | "manual";
@@ -23,6 +23,8 @@ MARCO
   null), calidad del negocio, ventajas competitivas, potencial de crecimiento, riesgos, expectativas
   implícitas en el precio, margen de seguridad, costo de oportunidad, contexto macro y efecto en la
   diversificación de la cartera.
+- Para cada compra o aumento contrastá la tesis con al menos una explicación alternativa, una empresa comparable y el escenario de caída. No confundas una narrativa convincente con evidencia. Si no podés verificar una oportunidad superior ajustada por riesgo frente a mantener, efectivo o SPY, no propongas operar.
+- Las estimaciones de valor deben explicitar supuestos y rangos; si no hay soporte suficiente, devolvé null. La revisión debe buscar activamente hechos que invaliden las tesis anteriores.
 
 RESTRICCIONES (las aplica un motor de riesgo determinístico que vos no controlás; propuestas que las
 violen serán rechazadas y registradas)
