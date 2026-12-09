@@ -22,7 +22,7 @@ export async function requireAdmin(): Promise<Viewer> {
   const { data: session, error } = await neonAuth().getSession();
   const email = session?.user?.email?.toLowerCase();
   if (error || !email) redirect("/login");
-  if (session.user.emailVerified !== true || !adminEmails().includes(email)) redirect("/login?error=forbidden");
+  if (session?.user?.emailVerified !== true || !adminEmails().includes(email)) redirect("/login?error=forbidden");
   if (!flags.hasDatabase()) redirect("/login?error=config");
   const rows = await sql()`select 1 from public.app_admins where lower(email) = ${email} limit 1`;
   if (!rows.length) redirect("/login?error=forbidden");
