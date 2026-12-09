@@ -1,0 +1,367 @@
+import "server-only";
+import { createHash } from "node:crypto";
+import { sql, logError } from "@/lib/db";
+import { env, flags } from "@/lib/env";
+import { getConfig, getCurrentExperiment, getLatestUniverse, getParticipants, aiCostForMonth, logMethodologyChange, type Participant } from "@/lib/data/repo";
+import { buildScreen, compactScreenRow, decisionHistory, marketContext, portfolioContext } from "@/lib/intelligence/context";
+import { selectCandidates } from "@/lib/intelligence/screen";
+import { PROMPT_VERSION, systemPrompt } from "@/lib/agent/prompt";
+import { runAgent, verifyModel } from "@/lib/agent/runner";
+import { mockAnalysis } from "@/lib/agent/mock";
+import type { Analysis } from "@/lib/agent/schema";
+import type { Pricing, Usage } from "@/lib/agent/pricing";
+import { evaluateProposals, type Proposal } from "@/lib/risk/engine";
+import { monthOf } from "@/lib/calendar/time";
+import { getAsset } from "@/lib/integrations/alpaca/trading";
+import { replayLedger } from "@/lib/portfolio/ledger";
+import type { ExperimentConfig } from "./config";
+
+export interface AnalysisOptions {
+  runType: "daily" | "weekly" | "monthly" | "manual";
+  tradingDate: string; // día de la sesión en que se ejecutarían las órdenes
+  cutoffDate: string; // último cierre completo disponible (normalmente el día hábil anterior)
+  isScheduledRebalance: boolean;
+  forceDryRun?: boolean;
+  actor?: string;
+}
+
+export function pricingFor(model: string): Pricing {
+  const e = env();
+  return {
+    model,
+    input: e.OPENAI_PRICE_INPUT_PER_MTOK,
+    cachedInput: e.OPENAI_PRICE_CACHED_INPUT_PER_MTOK,
+    cacheWrite: e.OPENAI_PRICE_CACHE_WRITE_PER_MTOK,
+    output: e.OPENAI_PRICE_OUTPUT_PER_MTOK,
+    source: "env OPENAI_PRICE_* (verificado en developers.openai.com/api/docs/pricing el 2026-12-09)",
+  };
+}
+
+export const clientOrderId = (decisionId: string, side: string) =>
+  `aal-${createHash("sha256").update(`${decisionId}:${side}`).digest("hex").slice(0, 32)}`;
+
+async function ensurePromptVersionLogged(experimentId: string) {
+  const last = await sql()<{ prompt_version: string }[]>`
+    select prompt_version from agent_runs where experiment_id = ${experimentId} and not is_mock order by started_at desc limit 1`;
+  if (last[0] && last[0].prompt_version !== PROMPT_VERSION) {
+    await logMethodologyChange(experimentId, "prompt", `Prompt ${last[0].prompt_version} → ${PROMPT_VERSION}`, "system", { version: last[0].prompt_version }, { version: PROMPT_VERSION });
+  }
+}
+
+async function fractionableMap(symbols: string[], useBroker: boolean): Promise<Map<string, boolean>> {
+  const m = new Map<string, boolean>();
+  for (const s of symbols) {
+    if (!useBroker) {
+      m.set(s, true);
+      continue;
+    }
+    const key = `asset:${s}`;
+    const cached = await sql()<{ value: { fractionable: boolean; tradable: boolean } }[]>`
+      select value from data_cache where key = ${key} and expires_at > now()`;
+    if (cached[0]) {
+      m.set(s, cached[0].value.fractionable);
+      continue;
+    }
+    try {
+      const a = await getAsset(s);
+      m.set(s, a.fractionable && a.tradable);
+      await sql()`insert into data_cache (key, value, source, expires_at) values (${key}, ${sql().json({ fractionable: a.fractionable, tradable: a.tradable })}, 'alpaca:/v2/assets', now() + interval '7 days')
+        on conflict (key) do update set value = excluded.value, fetched_at = now(), expires_at = excluded.expires_at`;
+    } catch {
+      m.set(s, false); // conservador: sin dato → sólo acciones enteras
+    }
+  }
+  return m;
+}
+
+async function turnoverLast30d(participantId: string, portfolioValue: number): Promise<number> {
+  if (portfolioValue <= 0) return 0;
+  const r = await sql()<{ t: number | null }[]>`
+    select coalesce(sum(filled_qty * filled_avg_price), 0) as t from orders
+    where participant_id = ${participantId} and broker = 'alpaca_paper' and filled_at > now() - interval '30 days'`;
+  return Number(r[0]?.t ?? 0) / 2 / portfolioValue;
+}
+
+/** Modelo de cada participante IA: el principal sigue Settings; los demás tienen modelo fijo. */
+export function modelFor(p: Participant, config: ExperimentConfig) {
+  return p.slug === "ai-main" ? config.model : (p.model ?? config.model);
+}
+
+/** Corre el análisis para cada participante IA activo (cada uno es independiente). */
+export async function runAnalysis(opts: AnalysisOptions) {
+  const exp = await getCurrentExperiment();
+  if (!exp) throw new Error("No hay experimento creado");
+  const ais = (await getParticipants(exp.id)).filter((p) => p.kind === "ai_agent" && p.active !== false);
+  if (!ais.length) throw new Error("No hay participantes IA");
+  const results: Record<string, unknown> = {};
+  for (const ai of ais) {
+    try {
+      results[ai.slug] = await runAnalysisFor(ai, opts);
+    } catch (e) {
+      results[ai.slug] = { error: (e as Error).message };
+    }
+  }
+  return results;
+}
+
+export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
+  const exp = (await getCurrentExperiment())!;
+  const { version: settingsVersion, config: baseConfig } = await getConfig(exp.id);
+  const config = { ...baseConfig, model: modelFor(ai, baseConfig) };
+
+  const useMockAgent = !flags.hasOpenAI();
+  if (useMockAgent && !flags.mocksAllowed()) throw new Error("Falta OPENAI_API_KEY (y ALLOW_MOCKS no está habilitado)");
+  const dryRun = opts.forceDryRun || config.execution_mode === "dry_run" || exp.status !== "active";
+  const isMock = useMockAgent || exp.is_mock;
+
+  if (!config.agent_enabled && opts.runType !== "manual") return { skipped: "Agente suspendido en Settings" };
+
+  // Presupuesto mensual estricto.
+  const spent = await aiCostForMonth(monthOf(opts.tradingDate));
+  const remaining = config.budget.monthly_limit_usd - spent;
+  if (!useMockAgent && remaining <= 0.01) {
+    await sql()`insert into agent_runs (experiment_id, participant_id, run_type, trading_date, status, is_mock, dry_run, model_requested, prompt_version, agent_config, settings_version, skip_reason, finished_at)
+      values (${exp.id}, ${ai.id}, ${opts.runType}, ${opts.tradingDate}, 'skipped', ${isMock}, ${dryRun}, ${config.model}, ${PROMPT_VERSION}, ${sql().json({})}, ${settingsVersion}, ${`Presupuesto mensual agotado (${spent.toFixed(2)} USD)`}, now())
+      on conflict do nothing`;
+    return { skipped: "budget" };
+  }
+
+  await ensurePromptVersionLogged(exp.id);
+
+  const weekly = opts.runType === "weekly" || opts.runType === "manual";
+  const effort = weekly ? config.reasoning_effort_weekly : config.reasoning_effort_daily;
+  const agentConfig = {
+    reasoning_effort: effort,
+    max_tool_calls: weekly ? config.agent.max_tool_calls_weekly : config.agent.max_tool_calls_daily,
+    max_output_tokens: config.agent.max_output_tokens,
+    candidates: weekly ? config.agent.candidates_weekly : config.agent.candidates_daily,
+    max_run_cost_usd: config.budget.max_run_cost_usd,
+    is_scheduled_rebalance: opts.isScheduledRebalance,
+    mock_agent: useMockAgent,
+  };
+
+  // Registro idempotente del análisis (índice único por participante/tipo/día).
+  const ins = await sql()<{ id: string }[]>`
+    insert into agent_runs (experiment_id, participant_id, run_type, trading_date, is_mock, dry_run, model_requested, prompt_version, agent_config, settings_version, data_cutoff)
+    values (${exp.id}, ${ai.id}, ${opts.runType}, ${opts.tradingDate}, ${isMock}, ${dryRun}, ${useMockAgent ? "MOCK-rules" : config.model}, ${PROMPT_VERSION},
+      ${sql().json(agentConfig)}, ${settingsVersion}, now())
+    on conflict do nothing returning id`;
+  if (!ins[0]) return { skipped: "Ya existe un análisis para este día y tipo" };
+  const runId = ins[0].id;
+
+  try {
+    return await analyze(runId, exp.id, ai, config, settingsVersion, opts, { dryRun, isMock, useMockAgent, remaining, agentConfig });
+  } catch (e) {
+    await logError("analysis", e, { runId });
+    await sql()`update agent_runs set status = 'failed', error = ${(e as Error).message.slice(0, 4000)}, finished_at = now() where id = ${runId}`;
+    throw e;
+  }
+}
+
+async function analyze(
+  runId: string,
+  experimentId: string,
+  ai: Participant,
+  config: ExperimentConfig,
+  settingsVersion: number,
+  opts: AnalysisOptions,
+  f: { dryRun: boolean; isMock: boolean; useMockAgent: boolean; remaining: number; agentConfig: Record<string, unknown> & { max_tool_calls: number; max_output_tokens: number; candidates: number; reasoning_effort: string } },
+) {
+  const universe = (await getLatestUniverse())!;
+  const sectorOf = new Map(universe.members.map((m) => [m.symbol, m.sector]));
+  const names = new Map(universe.members.map((m) => [m.symbol, m.name]));
+  const { rows: screen, fundamentals, prices } = await buildScreen(opts.cutoffDate);
+
+  // Cartera: antes del inicio formal se usa capital virtual pre-inicio (sólo dry-run).
+  const ledgerCount = await sql()<{ n: number }[]>`select count(*)::int as n from ledger_entries where participant_id = ${ai.id}`;
+  let portfolio: Awaited<ReturnType<typeof portfolioContext>>;
+  if (ledgerCount[0].n === 0) {
+    const book = replayLedger([{ entry_type: "deposit", symbol: null, qty: null, price: null, amount: ai.initial_capital, occurred_at: "1970-01-01T00:00:00Z" }]);
+    portfolio = { as_of_prices: opts.cutoffDate, total_value: ai.initial_capital, cash: ai.initial_capital, cash_weight: 1, realized_pl: 0, unrealized_pl: 0, positions: [], sector_weights: {}, book, valued: { totalValue: ai.initial_capital, positionsValue: 0, unrealizedPl: 0, rows: [] }, note: "Capital virtual previo al inicio formal (dry-run)" } as never;
+  } else {
+    portfolio = await portfolioContext(ai.id, opts.cutoffDate, sectorOf);
+  }
+  const holdings = portfolio.positions.map((p) => p.symbol);
+  const candidates = selectCandidates(screen, f.agentConfig.candidates, new Set(holdings));
+  const holdingRows = screen.filter((r) => holdings.includes(r.symbol));
+  const market = await marketContext(opts.cutoffDate);
+  const history = await decisionHistory(ai.id, opts.cutoffDate, { limit: 20 });
+  const { book: _book, valued: _valued, ...portfolioPublic } = portfolio as typeof portfolio & { book: unknown; valued: unknown };
+
+  const snapshot = {
+    data_cutoff: { prices_through: opts.cutoffDate, news_until: new Date().toISOString(), fundamentals_filed_through: opts.cutoffDate },
+    trading_date: opts.tradingDate,
+    run_type: opts.runType,
+    is_scheduled_rebalance: opts.isScheduledRebalance,
+    universe: { as_of: universe.asOf, size: universe.members.length, source: "SSGA SPY + Select Sector SPDR holdings" },
+    market,
+    portfolio: portfolioPublic,
+    holdings_screen: holdingRows.map((r) => compactScreenRow(r, names.get(r.symbol))),
+    candidates: candidates.map((r) => compactScreenRow(r, names.get(r.symbol))),
+    candidate_selection_note: "Pre-filtro determinístico (valor, calidad, crecimiento, momentum, volatilidad). Podés consultar cualquier otra empresa del universo con screen_universe/get_company_fundamentals.",
+    previous_decisions: history,
+    budget: { remaining_month_usd: Math.round(f.remaining * 100) / 100 },
+  };
+  const inputJson = JSON.stringify(snapshot);
+  const inputHash = createHash("sha256").update(inputJson).digest("hex");
+  await sql()`update agent_runs set input_snapshot = ${sql().json(snapshot as never)}, input_hash = ${inputHash} where id = ${runId}`;
+
+  const limits = {
+    maxPosition: config.risk.max_position_weight,
+    maxSector: config.risk.max_sector_weight,
+    maxPositions: config.risk.max_positions,
+    turnoverCap: opts.isScheduledRebalance ? config.risk.max_turnover_rebalance : config.risk.max_turnover_extraordinary,
+  };
+
+  let analysis: Analysis | null = null;
+  let modelResolved: string | null = null;
+  let usage: Usage | null = null;
+  let cost = 0;
+  let toolCalls: unknown[] = [];
+  let responseIds: string[] = [];
+  let validationErrors: string[] | null = null;
+  let rawOutput: unknown = null;
+  let stopReason = "";
+
+  if (f.useMockAgent) {
+    analysis = mockAnalysis({ candidates, holdings: portfolio.positions.map((p) => ({ symbol: p.symbol, weight: p.weight ?? 0 })), isScheduledRebalance: opts.isScheduledRebalance, cutoffDate: opts.cutoffDate });
+    rawOutput = analysis;
+    modelResolved = "MOCK-rules";
+    stopReason = "mock";
+  } else {
+    const check = await verifyModel(config.model);
+    if (!check.ok) throw new Error(`Modelo '${config.model}' no disponible en la cuenta de OpenAI: ${check.error}`);
+    const r = await runAgent({
+      model: config.model,
+      instructions: systemPrompt({ runType: opts.runType, isScheduledRebalance: opts.isScheduledRebalance, limits }),
+      input: `Datos disponibles (JSON). Fecha de corte: ${opts.cutoffDate}.\n${inputJson}`,
+      reasoningEffort: f.agentConfig.reasoning_effort as never,
+      maxToolCalls: f.agentConfig.max_tool_calls,
+      maxOutputTokens: f.agentConfig.max_output_tokens,
+      maxRunCostUsd: config.budget.max_run_cost_usd,
+      remainingMonthlyBudgetUsd: f.remaining,
+      pricing: pricingFor(config.model),
+      cacheKey: `aal-${ai.id}`,
+      toolContext: { cutoffDate: opts.cutoffDate, cutoffTs: snapshot.data_cutoff.news_until, participantId: ai.id, screen, names, fundamentals, prices, portfolio: portfolioPublic },
+      onUsage: async (responseId, model, u, c) => {
+        await sql()`insert into ai_usage (run_id, participant_id, model, response_id, input_tokens, cached_tokens, cache_write_tokens, output_tokens, reasoning_tokens, cost_usd, pricing)
+          values (${runId}, ${ai.id}, ${model}, ${responseId}, ${u.input_tokens}, ${u.cached_tokens}, ${u.cache_write_tokens}, ${u.output_tokens}, ${u.reasoning_tokens}, ${c}, ${sql().json(pricingFor(config.model) as never)})
+          on conflict (response_id) do nothing`;
+      },
+    });
+    analysis = r.analysis;
+    modelResolved = r.modelResolved;
+    usage = r.usage;
+    cost = r.costUsd;
+    toolCalls = r.toolCalls;
+    responseIds = r.responseIds;
+    validationErrors = r.validationErrors;
+    rawOutput = r.rawOutput;
+    stopReason = r.stopReason;
+  }
+
+  const runUpdate = (status: string, error: string | null) => sql()`
+    update agent_runs set status = ${status}, model_resolved = ${modelResolved}, output = ${sql().json((rawOutput ?? null) as never)},
+      output_valid = ${analysis != null}, validation_errors = ${sql().json((validationErrors ?? null) as never)},
+      tool_calls = ${sql().json(toolCalls as never)}, response_ids = ${responseIds},
+      input_tokens = ${usage?.input_tokens ?? 0}, cached_tokens = ${usage?.cached_tokens ?? 0}, cache_write_tokens = ${usage?.cache_write_tokens ?? 0},
+      output_tokens = ${usage?.output_tokens ?? 0}, reasoning_tokens = ${usage?.reasoning_tokens ?? 0}, cost_usd = ${cost},
+      error = ${error}, finished_at = now()
+    where id = ${runId}`;
+
+  if (!analysis) {
+    await runUpdate("failed", `Análisis inválido o incompleto: ${stopReason}`);
+    return { runId, ok: false, stopReason, validationErrors };
+  }
+
+  // Decisiones (inmutables) + revisiones de tesis.
+  const decisionIds = new Map<string, string>();
+  for (const d of analysis.decisions) {
+    const symbol = d.symbol.toUpperCase();
+    const px = prices.get(symbol);
+    const cur = portfolio.positions.find((p) => p.symbol === symbol)?.weight ?? 0;
+    const [row] = await sql()<{ id: string }[]>`
+      insert into decisions (run_id, participant_id, trading_date, symbol, action, target_weight, current_weight, reference_price, reference_price_as_of,
+        thesis, intrinsic_value_low, intrinsic_value_high, valuation_method, uncertainty, conviction, risks, horizon, invalidation_conditions,
+        sources, extraordinary, extraordinary_reason, is_mock, dry_run)
+      values (${runId}, ${ai.id}, ${opts.tradingDate}, ${symbol}, ${d.action}, ${d.target_weight}, ${cur}, ${px?.close ?? null}, ${px ? `${px.date}T21:00:00Z` : null},
+        ${d.thesis}, ${d.intrinsic_value_low}, ${d.intrinsic_value_high}, ${d.valuation_method}, ${d.uncertainty}, ${d.conviction},
+        ${sql().json({ risks: d.risks, opportunity_cost: d.opportunity_cost } as never)}, ${d.horizon}, ${sql().json(d.invalidation_conditions)},
+        ${sql().json(d.sources)}, ${d.extraordinary}, ${d.extraordinary_reason}, ${f.isMock}, ${f.dryRun})
+      returning id`;
+    decisionIds.set(symbol, row.id);
+  }
+  for (const t of analysis.thesis_reviews) {
+    await sql()`insert into thesis_reviews (run_id, participant_id, decision_id, symbol, verdict, explanation, factors, lesson)
+      values (${runId}, ${ai.id}, ${t.decision_reference && /^[0-9a-f-]{36}$/.test(t.decision_reference) ? t.decision_reference : null},
+        ${t.symbol.toUpperCase()}, ${t.verdict}, ${t.explanation}, ${sql().json(t.factors)}, ${t.lesson})`.catch(async (e) => logError("thesis_review", e, { runId }));
+  }
+
+  // Motor de riesgo determinístico.
+  const proposalSymbols = analysis.decisions.map((d) => d.symbol.toUpperCase());
+  const priceMap = new Map<string, number>();
+  for (const s of new Set([...proposalSymbols, ...holdings])) {
+    const p = prices.get(s);
+    if (p) priceMap.set(s, p.close);
+  }
+  const useBroker = !f.dryRun && flags.hasAlpaca();
+  const fractionable = await fractionableMap(proposalSymbols, useBroker);
+  const month = await aiCostForMonth(monthOf(opts.tradingDate));
+  const killSwitch = config.kill_switch || flags.hardKillSwitch();
+  const proposals: Proposal[] = analysis.decisions.map((d) => ({
+    decisionId: decisionIds.get(d.symbol.toUpperCase())!,
+    symbol: d.symbol.toUpperCase(),
+    action: d.action,
+    targetWeight: d.target_weight,
+    extraordinary: d.extraordinary,
+  }));
+  const state = {
+    cash: portfolio.cash,
+    holdings: portfolio.positions.map((p) => ({ symbol: p.symbol, qty: p.qty ?? 0, price: p.price ?? 0, sector: p.sector })),
+  };
+  const risk = evaluateProposals(state, proposals, {
+    config: config.risk,
+    universe: new Map(universe.members.map((m) => [m.symbol, { sector: m.sector }])),
+    prices: priceMap,
+    isScheduledRebalance: opts.isScheduledRebalance,
+    killSwitch,
+    agentEnabled: config.agent_enabled,
+    budgetExceeded: !f.useMockAgent && month >= config.budget.monthly_limit_usd,
+    turnover30d: await turnoverLast30d(ai.id, portfolio.total_value),
+    fractionable: (s) => fractionable.get(s) ?? false,
+  });
+
+  let ordersCreated = 0;
+  for (const ev of risk.evaluations) {
+    const [re] = await sql()<{ id: string }[]>`
+      insert into risk_evaluations (decision_id, run_id, settings_version, approved, side, proposed_notional, approved_notional, approved_qty, reasons, checks)
+      values (${ev.decisionId}, ${runId}, ${settingsVersion}, ${ev.approved}, ${ev.side}, ${Math.round(ev.proposedNotional * 100) / 100},
+        ${ev.order?.notional ?? null}, ${ev.order?.qty ?? null}, ${sql().json(ev.reasons as never)}, ${sql().json(ev.checks as never)})
+      returning id`;
+    if (ev.order) {
+      const o = ev.order;
+      // Compras fraccionables: por monto (notional). Ventas y no fraccionables: por cantidad.
+      const byQty = o.side === "sell" || !(fractionable.get(o.symbol) ?? false);
+      await sql()`insert into orders (experiment_id, participant_id, decision_id, risk_evaluation_id, client_order_id, broker, symbol, side,
+          notional, qty, reference_price, status, is_mock)
+        values (${experimentId}, ${ai.id}, ${o.decisionId}, ${re.id}, ${clientOrderId(o.decisionId, o.side)}, ${f.dryRun ? "dry_run" : "alpaca_paper"},
+          ${o.symbol}, ${o.side}, ${byQty ? null : o.notional}, ${byQty ? o.qty : null}, ${o.price}, ${f.dryRun ? "dry_run" : "pending"}, ${f.isMock})
+        on conflict (client_order_id) do nothing`;
+      ordersCreated++;
+    }
+  }
+
+  await runUpdate("succeeded", null);
+  return {
+    runId,
+    ok: true,
+    dryRun: f.dryRun,
+    isMock: f.isMock,
+    decisions: analysis.decisions.length,
+    approvedOrders: risk.approvedOrders.length,
+    rejected: risk.evaluations.filter((e) => !e.approved).length,
+    ordersCreated,
+    costUsd: cost,
+    modelResolved,
+  };
+}

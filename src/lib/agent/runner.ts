@@ -1,0 +1,167 @@
+import "server-only";
+import OpenAI from "openai";
+import { env } from "@/lib/env";
+import { ANALYSIS_JSON_SCHEMA, analysisSchema, type Analysis } from "./schema";
+import { executeTool, TOOL_DEFINITIONS, type ToolContext } from "./tools";
+import { addUsage, costUsd, worstCaseCallCost, zeroUsage, type Pricing, type Usage } from "./pricing";
+
+export interface RunnerParams {
+  model: string;
+  instructions: string;
+  input: string; // snapshot JSON (información disponible antes de decidir)
+  reasoningEffort: "low" | "medium" | "high" | "xhigh" | "max";
+  maxToolCalls: number;
+  maxOutputTokens: number;
+  maxRunCostUsd: number;
+  remainingMonthlyBudgetUsd: number;
+  pricing: Pricing;
+  toolContext: ToolContext;
+  cacheKey: string;
+  onUsage?: (responseId: string, model: string, usage: Usage, cost: number) => Promise<void>;
+}
+
+export interface RunnerResult {
+  ok: boolean;
+  analysis: Analysis | null;
+  rawOutput: unknown;
+  validationErrors: string[] | null;
+  modelResolved: string | null;
+  responseIds: string[];
+  toolCalls: { name: string; arguments: string; ms: number; error?: string }[];
+  usage: Usage;
+  costUsd: number;
+  stopReason: string;
+}
+
+let client: OpenAI | null = null;
+function openai() {
+  if (!client) {
+    const key = env().OPENAI_API_KEY;
+    if (!key) throw new Error("OPENAI_API_KEY no configurada");
+    client = new OpenAI({ apiKey: key, maxRetries: 2, timeout: 240_000 });
+  }
+  return client;
+}
+
+/** Confirma que el modelo existe y está disponible para la cuenta (GET /v1/models/{id}). */
+export async function verifyModel(model: string): Promise<{ ok: boolean; id?: string; error?: string }> {
+  try {
+    const m = await openai().models.retrieve(model);
+    return { ok: true, id: m.id };
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+}
+
+function usageOf(r: OpenAI.Responses.Response): Usage {
+  const u = r.usage;
+  return {
+    input_tokens: u?.input_tokens ?? 0,
+    cached_tokens: u?.input_tokens_details?.cached_tokens ?? 0,
+    cache_write_tokens: u?.input_tokens_details?.cache_write_tokens ?? 0,
+    output_tokens: u?.output_tokens ?? 0,
+    reasoning_tokens: u?.output_tokens_details?.reasoning_tokens ?? 0,
+  };
+}
+
+export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
+  const result: RunnerResult = {
+    ok: false, analysis: null, rawOutput: null, validationErrors: null, modelResolved: null,
+    responseIds: [], toolCalls: [], usage: zeroUsage(), costUsd: 0, stopReason: "",
+  };
+  const capUsd = Math.min(p.maxRunCostUsd, p.remainingMonthlyBudgetUsd);
+  const base = {
+    model: p.model,
+    instructions: p.instructions,
+    tools: TOOL_DEFINITIONS,
+    text: { format: { type: "json_schema" as const, name: "investment_analysis", schema: ANALYSIS_JSON_SCHEMA, strict: true } },
+    reasoning: { effort: p.reasoningEffort },
+    max_output_tokens: p.maxOutputTokens,
+    parallel_tool_calls: true,
+    prompt_cache_key: p.cacheKey,
+    store: true, // necesario para encadenar con previous_response_id
+  };
+
+  // Estimación de tokens de entrada: ~4 caracteres por token, con margen.
+  let estInput = Math.ceil((p.instructions.length + p.input.length) / 3.2) + 3000;
+  if (worstCaseCallCost(estInput, p.maxOutputTokens, p.pricing) > capUsd) {
+    result.stopReason = `Presupuesto insuficiente para la primera llamada (tope ${capUsd.toFixed(2)} USD)`;
+    return result;
+  }
+
+  let toolBudget = p.maxToolCalls;
+  let resp = await openai().responses.create({
+    ...base,
+    input: [{ role: "user", content: p.input }],
+    tool_choice: toolBudget > 0 ? "auto" : "none",
+  });
+
+  for (let round = 0; round < 40; round++) {
+    result.responseIds.push(resp.id);
+    result.modelResolved = resp.model;
+    const u = usageOf(resp);
+    const c = costUsd(u, p.pricing);
+    result.usage = addUsage(result.usage, u);
+    result.costUsd += c;
+    await p.onUsage?.(resp.id, resp.model, u, c);
+    estInput = u.input_tokens + u.output_tokens + 4000;
+
+    const calls = resp.output.filter((o): o is OpenAI.Responses.ResponseFunctionToolCall => o.type === "function_call");
+    if (!calls.length) break;
+
+    const outputs: OpenAI.Responses.ResponseInputItem[] = [];
+    for (const call of calls) {
+      const t0 = Date.now();
+      let out: unknown;
+      if (toolBudget <= 0) {
+        out = { error: "Límite de consultas alcanzado. Emití la respuesta final con la información disponible." };
+      } else {
+        toolBudget--;
+        try {
+          out = await executeTool(call.name, call.arguments, p.toolContext);
+        } catch (e) {
+          out = { error: `Fallo de herramienta: ${(e as Error).message.slice(0, 200)}` };
+        }
+      }
+      result.toolCalls.push({ name: call.name, arguments: call.arguments.slice(0, 500), ms: Date.now() - t0, error: (out as { error?: string })?.error });
+      outputs.push({ type: "function_call_output", call_id: call.call_id, output: JSON.stringify(out).slice(0, 60_000) });
+    }
+
+    // Guardia de costo: si la próxima llamada podría exceder el tope, se fuerza la respuesta final.
+    const forceFinal = toolBudget <= 0 || result.costUsd + 2 * worstCaseCallCost(estInput, p.maxOutputTokens, p.pricing) > capUsd;
+    if (result.costUsd + worstCaseCallCost(estInput, p.maxOutputTokens, p.pricing) > capUsd) {
+      result.stopReason = `Tope de costo alcanzado (${result.costUsd.toFixed(4)} / ${capUsd.toFixed(2)} USD)`;
+      return result;
+    }
+    resp = await openai().responses.create({
+      ...base,
+      previous_response_id: resp.id,
+      input: outputs,
+      tool_choice: forceFinal ? "none" : "auto",
+    });
+  }
+
+  if (resp.status === "incomplete") {
+    result.stopReason = `Respuesta incompleta: ${resp.incomplete_details?.reason ?? "desconocido"}`;
+    return result;
+  }
+  const text = resp.output_text;
+  try {
+    result.rawOutput = JSON.parse(text);
+  } catch {
+    result.rawOutput = text.slice(0, 20_000);
+    result.validationErrors = ["La salida no es JSON válido"];
+    result.stopReason = "invalid_json";
+    return result;
+  }
+  const parsed = analysisSchema.safeParse(result.rawOutput);
+  if (!parsed.success) {
+    result.validationErrors = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`);
+    result.stopReason = "schema_validation_failed";
+    return result;
+  }
+  result.ok = true;
+  result.analysis = parsed.data;
+  result.stopReason = "completed";
+  return result;
+}

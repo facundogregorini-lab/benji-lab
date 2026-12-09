@@ -1,0 +1,136 @@
+import "server-only";
+import { sql, logError } from "@/lib/db";
+import { flags } from "@/lib/env";
+import { calendarAround, tradingDayInfo } from "@/lib/calendar/market";
+import { isFirstTradingDayOfMonth, isRebalanceDay, previousTradingDay } from "@/lib/calendar/schedule";
+import { addDays, monthOf, nyDate, nyMinutes, parseHHMM } from "@/lib/calendar/time";
+import { getConfig, getCurrentExperiment, getLedger, getParticipants } from "@/lib/data/repo";
+import { refreshFundamentals, refreshIdentifiers, refreshMacro, refreshNews, refreshPrices, refreshUniverse } from "@/lib/intelligence/refresh";
+import { buildScreen } from "@/lib/intelligence/context";
+import { selectCandidates } from "@/lib/intelligence/screen";
+import { runAnalysis } from "@/lib/experiment/analysis";
+import { ensureExperiment } from "@/lib/experiment/lifecycle";
+import { executePendingOrders, reconcile, syncDividends, syncOpenOrders } from "@/lib/execution/engine";
+import { generateMonthlyReport, recordSnapshots } from "@/lib/portfolio/snapshots";
+import { replayLedger } from "@/lib/portfolio/ledger";
+
+/**
+ * Rutinas (America/New_York). Cada cron de Vercel corre una vez por día hábil en UTC; el handler
+ * verifica el calendario bursátil y la hora en NY, y garantiza una sola ejecución por día con job_runs.
+ *  - prepare  (antes de la apertura): universo, precios hasta el cierre previo, fundamentales, noticias, macro.
+ *  - analyze  (antes/alrededor de la apertura): análisis diario o semanal (rebalanceo) → riesgo → órdenes pendientes.
+ *  - execute  (durante la rueda): envía órdenes aprobadas, sincroniza fills.
+ *  - close    (después del cierre): precios del día, snapshots IA + SPY, conciliación, dividendos.
+ *  - monthly  (primer día hábil del mes): informe del mes anterior.
+ */
+export type JobName = "prepare" | "analyze" | "execute" | "close" | "monthly";
+
+export interface JobContext {
+  today: string;
+  force: boolean;
+  trigger: "cron" | "manual";
+  deadline: number; // epoch ms: cortar trabajo opcional antes del maxDuration
+}
+
+async function withLock<T>(job: JobName, key: string, ctx: JobContext, fn: () => Promise<T>) {
+  const ins = await sql()<{ id: number }[]>`
+    insert into job_runs (job, run_key, trigger) values (${job}, ${key}, ${ctx.trigger})
+    on conflict (job, run_key) do update set status = 'running', started_at = now(), error = null, trigger = excluded.trigger
+      where job_runs.status = 'failed' or (job_runs.status = 'running' and job_runs.started_at < now() - interval '15 minutes')
+        or ${ctx.force}
+    returning id`;
+  if (!ins[0]) return { skipped: `Ya ejecutado (${job} ${key})` };
+  const id = ins[0].id;
+  try {
+    const details = await fn();
+    const status = details && typeof details === "object" && "skipped" in (details as object) ? "skipped" : "succeeded";
+    await sql()`update job_runs set status = ${status}, finished_at = now(), details = ${sql().json((details ?? null) as never)} where id = ${id}`;
+    return details;
+  } catch (e) {
+    await logError(`job.${job}`, e, { key });
+    await sql()`update job_runs set status = 'failed', finished_at = now(), error = ${(e as Error).message.slice(0, 4000)} where id = ${id}`;
+    throw e;
+  }
+}
+
+async function sessionInfo(date: string) {
+  const days = await calendarAround(date);
+  const info = await tradingDayInfo(date);
+  return { days, info, prev: previousTradingDay(days, date) };
+}
+
+export async function runJob(job: JobName, ctx: JobContext) {
+  const { days, info, prev } = await sessionInfo(ctx.today);
+  if (!info && !ctx.force) return { skipped: `${ctx.today} no es día hábil bursátil` };
+  const cutoff = prev ?? addDays(ctx.today, -1);
+
+  switch (job) {
+    case "prepare":
+      return withLock(job, ctx.today, ctx, async () => {
+        await ensureExperiment();
+        const universe = await refreshUniverse();
+        const prices = await refreshPrices(cutoff);
+        const ids = flags.hasSec() ? await refreshIdentifiers() : { skipped: "sin SEC_USER_AGENT" };
+        const macro = await refreshMacro();
+        // Prioridad de fundamentales y noticias: tenencias + candidatos.
+        const exp = await getCurrentExperiment();
+        const traders = exp ? (await getParticipants(exp.id)).filter((p) => p.kind !== "passive_benchmark") : [];
+        const held: string[] = [];
+        for (const t of traders) held.push(...[...replayLedger(await getLedger(t.id)).positions.values()].filter((p) => p.qty > 0).map((p) => p.symbol));
+        const { rows } = await buildScreen(cutoff);
+        const cands = selectCandidates(rows, 40, new Set(held)).map((r) => r.symbol);
+        const fundamentals = await refreshFundamentals(cutoff, [...held, ...cands], 60, ctx.deadline - 60_000);
+        const news = await refreshNews([...held, ...cands.slice(0, 25)], `${addDays(cutoff, -3)}T00:00:00Z`, new Date().toISOString());
+        return { universe, prices, ids, macro, fundamentals, news };
+      });
+
+    case "analyze": {
+      // Requiere datos del día: si `prepare` no terminó, no se bloquea el día (reintentable).
+      const prep = await sql()<{ status: string }[]>`select status from job_runs where job = 'prepare' and run_key = ${ctx.today}`;
+      if (!ctx.force && prep[0]?.status !== "succeeded") return { skipped: `prepare no finalizó hoy (${prep[0]?.status ?? "sin ejecutar"})` };
+      return withLock(job, ctx.today, ctx, async () => {
+        const exp = await ensureExperiment();
+        const { config } = await getConfig(exp.id);
+        const rebalance = isRebalanceDay(days, ctx.today, config.rebalance_frequency, exp.start_date);
+        if (!rebalance && config.analysis_frequency === "weekly_only") return { skipped: "Sólo análisis semanal configurado" };
+        return runAnalysis({ runType: rebalance ? "weekly" : "daily", tradingDate: ctx.today, cutoffDate: cutoff, isScheduledRebalance: rebalance });
+      });
+    }
+
+    case "execute":
+      return withLock(job, `${ctx.today}:${nyMinutes() < 12 * 60 ? "am" : "pm"}`, ctx, async () => {
+        const close = info ? parseHHMM(info.close) : 16 * 60;
+        if (!ctx.force && (nyMinutes() < 9 * 60 + 35 || nyMinutes() > close - 10)) return { skipped: "Fuera de la ventana de ejecución" };
+        const exp = await getCurrentExperiment();
+        const cfg = exp ? (await getConfig(exp.id)).config : null;
+        const result = await executePendingOrders(ctx.today);
+        const synced = cfg ? await syncOpenOrders(cfg.simulated_commission_bps) : 0;
+        return { result, synced };
+      });
+
+    case "close":
+      return withLock(job, ctx.today, ctx, async () => {
+        const close = info ? parseHHMM(info.close) : 16 * 60;
+        if (!ctx.force && nyMinutes() < close + 20) return { skipped: "Aún no se cumplieron 20 min desde el cierre (datos SIP con 15 min de retraso)" };
+        const exp = await getCurrentExperiment();
+        const cfg = exp ? (await getConfig(exp.id)).config : null;
+        if (cfg) await syncOpenOrders(cfg.simulated_commission_bps);
+        const prices = await refreshPrices(ctx.today);
+        const dividends = await syncDividends(addDays(ctx.today, -10));
+        const snapshots = await recordSnapshots(ctx.today);
+        const reconciliation = await reconcile();
+        return { prices, dividends, snapshots, reconciliation };
+      });
+
+    case "monthly":
+      return withLock(job, monthOf(ctx.today), ctx, async () => {
+        if (!ctx.force && !isFirstTradingDayOfMonth(days, ctx.today)) return { skipped: "No es el primer día hábil del mes" };
+        const prevMonth = monthOf(addDays(`${monthOf(ctx.today)}-01`, -1));
+        return generateMonthlyReport(prevMonth);
+      });
+  }
+}
+
+export function todayNY() {
+  return nyDate();
+}

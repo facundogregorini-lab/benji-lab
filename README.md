@@ -1,36 +1,63 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# AI Alpha Lab — MVP v1
 
-## Getting Started
+Laboratorio privado para medir si modelos de IA de frontera (p. ej. **GPT-6.2 Astra**) le ganan al **S&P 500**
+invirtiendo USD 10.000 virtuales con datos reales y ejecución en **Alpaca paper trading**. Podés sumar más modelos y
+tu propia cartera manual; el dashboard compara a todos contra el S&P y calcula si la diferencia es estadísticamente
+significativa. Ver [EXPERIMENT_PROTOCOL.md](./EXPERIMENT_PROTOCOL.md).
 
-First, run the development server:
+## Stack
+Next.js 16 (App Router, TypeScript, Tailwind 4) · Recharts · Supabase (Postgres, Auth, RLS) · Vercel Cron ·
+OpenAI Responses API · Alpaca Paper Trading + Market Data · SEC EDGAR · FRED (opcional).
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+## Módulos
+| Módulo | Código |
+|---|---|
+| A. Inteligencia de mercado (universo, precios, fundamentales point-in-time, noticias, macro, screening) | `src/lib/intelligence`, `src/lib/integrations` |
+| B. Agente IA (herramientas de sólo lectura, salida JSON Schema estricta, control de costo) | `src/lib/agent` |
+| C. Motor de riesgo determinístico | `src/lib/risk` |
+| D. Ejecución paper idempotente + conciliación + libro interno | `src/lib/execution`, `src/lib/portfolio` |
+| E. Métricas y significancia | `src/lib/metrics` |
+| F. Registro del experimento (append-only) | `supabase/migrations` |
+| Competencia multi-participante y cartera manual | `src/lib/experiment/lifecycle.ts`, `src/lib/portfolio/manual.ts` |
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Puesta en marcha
+1. Crear un proyecto en Supabase y completar `.env.local` a partir de `.env.example`.
+2. `npm install`
+3. `npm run db:migrate` (aplica `supabase/migrations/*.sql`).
+4. Registrar tu correo como administrador (RLS): `insert into app_admins (email) values ('tu-correo@ejemplo.com');`
+   y agregarlo también a `ADMIN_EMAILS`. En Supabase Auth, habilitar el login por correo y agregar
+   `https://TU-APP/auth/callback` a las Redirect URLs.
+5. `npm run dry-run` → primer análisis en modo dry-run (no envía órdenes).
+6. `npm run dev` y entrar a `/settings` para revisar reglas, agregar participantes e **iniciar** el experimento.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+### Sin credenciales (sólo desarrollo)
+Con `ALLOW_MOCKS=true` el dry-run usa precios sintéticos y un agente de reglas, todo marcado **MOCK**.
+`DATABASE_URL=…/base_vacia npm run demo:seed` llena una base aparte con historia sintética para ver el dashboard.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Rutinas (Vercel Cron, horarios en UTC, lunes a viernes)
+| Rutina | UTC | Qué hace |
+|---|---|---|
+| `prepare` | 11:00 | Universo, precios, fundamentales SEC, noticias, macro |
+| `analyze` | 12:00 | Análisis de cada modelo → decisiones → motor de riesgo → órdenes pendientes |
+| `monthly` | 12:30 | Informe del mes anterior (sólo el primer día hábil) |
+| `execute` | 15:00 y 17:00 | Envía órdenes a Alpaca paper dentro de la ventana 9:35 ET – cierre −10 min |
+| `close` | 22:00 | Sincroniza fills y dividendos, snapshots, benchmark, conciliación |
 
-## Learn More
+Cada rutina valida el calendario NYSE en hora de Nueva York (funciona igual con horario de verano), tiene bloqueo
+anti-duplicados y se protege con `Authorization: Bearer CRON_SECRET`. En el plan Hobby de Vercel los cron corren una
+vez por día con ±59 min de precisión; Pro da precisión al minuto.
 
-To learn more about Next.js, take a look at the following resources:
+## Seguridad
+- Claves sólo en el servidor (`server-only`); nunca se exponen al navegador.
+- Login por enlace mágico + allowlist `ADMIN_EMAILS`; RLS en todas las tablas (lectura sólo para `app_admins`).
+- La URL de trading está fijada a `paper-api.alpaca.markets` y se valida en cada llamada. No hay modo real.
+- Kill switch (Configuración o `KILL_SWITCH=true`), modo dry-run, presupuesto de IA, límites por acción en la UI,
+  reintentos con backoff, filtro de prompt-injection en noticias.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Scripts
+`npm run dev` · `npm run build` · `npm test` · `npm run typecheck` · `npm run lint` · `npm run db:migrate` ·
+`npm run dry-run` · `npm run demo:seed`
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Pendiente / fuera de alcance del MVP
+- Participantes de otros proveedores (p. ej. Claude/Anthropic): el esquema los admite (`participants.provider`),
+  pero hoy sólo está implementado el proveedor OpenAI.

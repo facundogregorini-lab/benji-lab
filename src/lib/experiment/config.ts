@@ -1,0 +1,64 @@
+import { z } from "zod";
+
+/**
+ * Configuración experimental versionada. El modelo de IA NO puede modificarla:
+ * sólo se cambia desde Settings (usuario autenticado) y cada cambio queda registrado.
+ */
+export const reasoningEffort = z.enum(["low", "medium", "high", "xhigh", "max"]);
+
+export const riskConfigSchema = z.object({
+  max_position_weight: z.number().min(0.01).max(1).default(0.2),
+  max_sector_weight: z.number().min(0.05).max(1).default(0.4),
+  max_positions: z.number().int().min(1).max(100).default(15),
+  /** Rotación máxima (compras+ventas)/2 sobre el valor de cartera en un rebalanceo ordinario. */
+  max_turnover_rebalance: z.number().min(0).max(2).default(0.5),
+  /** Rotación máxima en un día hábil no programado (decisiones extraordinarias). */
+  max_turnover_extraordinary: z.number().min(0).max(2).default(0.15),
+  /** Rotación acumulada máxima en los últimos 30 días corridos. */
+  max_turnover_30d: z.number().min(0).max(5).default(1.0),
+  min_order_notional: z.number().min(1).default(5),
+  /** Margen de tolerancia sobre límites de peso por movimiento de precios entre análisis y ejecución. */
+  weight_tolerance: z.number().min(0).max(0.05).default(0.005),
+  /** Las compras sólo pueden usar este % del efectivo disponible (colchón para slippage). */
+  cash_buffer: z.number().min(0).max(0.1).default(0.01),
+});
+
+export const experimentConfigSchema = z.object({
+  agent_enabled: z.boolean().default(true),
+  kill_switch: z.boolean().default(false),
+  execution_mode: z.enum(["dry_run", "paper"]).default("dry_run"),
+  model: z.string().min(1).default("gpt-6.2-astra"),
+  reasoning_effort_daily: reasoningEffort.default("medium"),
+  reasoning_effort_weekly: reasoningEffort.default("high"),
+  analysis_frequency: z.enum(["daily", "weekly_only"]).default("daily"),
+  rebalance_frequency: z.enum(["weekly", "biweekly", "monthly"]).default("weekly"),
+  risk: riskConfigSchema.default(riskConfigSchema.parse({})),
+  budget: z
+    .object({
+      monthly_limit_usd: z.number().min(0).default(30),
+      monthly_target_usd: z.number().min(0).default(20),
+      max_run_cost_usd: z.number().min(0.01).default(2.5),
+    })
+    .default({ monthly_limit_usd: 30, monthly_target_usd: 20, max_run_cost_usd: 2.5 }),
+  agent: z
+    .object({
+      max_tool_calls_daily: z.number().int().min(0).max(60).default(10),
+      max_tool_calls_weekly: z.number().int().min(0).max(80).default(30),
+      max_output_tokens: z.number().int().min(1000).max(128000).default(12000),
+      candidates_daily: z.number().int().min(0).max(100).default(12),
+      candidates_weekly: z.number().int().min(0).max(150).default(35),
+    })
+    .default({
+      max_tool_calls_daily: 10,
+      max_tool_calls_weekly: 30,
+      max_output_tokens: 12000,
+      candidates_daily: 12,
+      candidates_weekly: 35,
+    }),
+  simulated_commission_bps: z.number().min(0).max(100).default(0),
+});
+
+export type RiskConfig = z.infer<typeof riskConfigSchema>;
+export type ExperimentConfig = z.infer<typeof experimentConfigSchema>;
+
+export const defaultConfig = (): ExperimentConfig => experimentConfigSchema.parse({});
