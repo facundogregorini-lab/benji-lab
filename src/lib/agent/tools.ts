@@ -92,8 +92,8 @@ export async function executeTool(name: string, rawArgs: string, ctx: ToolContex
         balance: f.balance,
         derived: f.derived,
         valuation: px ? valuation(f, px.close, px.date) : "sin precio",
-        annual: Object.fromEntries(Object.entries(f.annual).map(([k, v]) => [k, compactSeries(v)])),
-        quarterly: Object.fromEntries(Object.entries(f.quarterly).map(([k, v]) => [k, compactSeries(v).slice(-5)])),
+        annual: Object.fromEntries(Object.entries(f.annual).map(([k, v]) => [k, compactSeries(v).slice(-3)])),
+        quarterly: Object.fromEntries(Object.entries(f.quarterly).map(([k, v]) => [k, compactSeries(v).slice(-4)])),
         missing: f.missing,
       };
     }
