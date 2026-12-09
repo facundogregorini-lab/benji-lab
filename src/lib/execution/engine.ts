@@ -135,7 +135,10 @@ export async function syncOpenOrders(commissionBps:number) {
   const exp=await getCurrentExperiment(); if(!exp)return 0;
   const {config}=await getConfig(exp.id);
   let total=0;
-  for(const p of eligibleAgents(await getParticipants(exp.id),config,nyDate())) total+=await withParticipantAccount(p,config,()=>syncParticipantOrders(p.id,commissionBps));
+  for(const p of eligibleAgents(await getParticipants(exp.id),config,nyDate())){
+    try{total+=await withParticipantAccount(p,config,()=>syncParticipantOrders(p.id,commissionBps));}
+    catch(e){await logError("sync.agent",e,{participant:p.id});}
+  }
   return total;
 }
 
@@ -338,7 +341,7 @@ export async function syncDividends(sinceDate:string){
  if(!exp||exp.status!=="active")return {stored:0};
  const {config}=await getConfig(exp.id);let stored=0;
  for(const p of eligibleAgents(await getParticipants(exp.id),config,nyDate())){
-  stored+=await withParticipantAccount(p,config,async()=>{
+  try{stored+=await withParticipantAccount(p,config,async()=>{
     const broker=getBroker(),acts=await broker.getDividends(sinceDate);let count=0;
     for(const a of acts){
       if(!p.start_date||a.date<p.start_date||!Number.isFinite(a.netAmount)||a.netAmount<=0)continue;
@@ -347,7 +350,7 @@ export async function syncDividends(sinceDate:string){
        on conflict(participant_id,external_ref) do nothing`;
       count+=r.count;
     }return count;
-  });
+  });}catch(e){await logError("dividend.agent",e,{participant:p.id});}
  }
  return {stored};
 }
