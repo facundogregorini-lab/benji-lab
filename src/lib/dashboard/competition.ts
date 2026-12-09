@@ -3,6 +3,7 @@ import { experimentSeries } from "@/lib/portfolio/snapshots";
 import { summarize, dailyReturns, align, type DailyPoint } from "@/lib/metrics/performance";
 import { compareAgainstBenchmark, type SignificanceResult } from "@/lib/metrics/significance";
 import { env } from "@/lib/env";
+import { addDays } from "@/lib/calendar/time";
 
 /** Colores categóricos validados (superficie oscura). El S&P no usa slot: línea de referencia gris punteada. */
 export const SLOT_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05"] as const;
@@ -41,13 +42,14 @@ export async function loadCompetition(): Promise<CompetitionData | null> {
   if (!data) return null;
   const rf = env().RISK_FREE_RATE_ANNUAL;
   const toPts = (s: { date: string; total_value: number }[]): DailyPoint[] => s.map((x) => ({ date: String(x.date).slice(0, 10), value: Number(x.total_value) }));
-  const bm = toPts(data.bmS);
+  const withBase = (pts: DailyPoint[], start: string | null, capital: number): DailyPoint[] => start && pts.length && pts[0].date === start && capital > 0 ? [{date:addDays(start,-1),value:capital},...pts] : pts;
+  const bm = withBase(toPts(data.bmS),data.bm.start_date,data.bm.initial_capital);
   const bmByDate = new Map(bm.map((p) => [p.date, p.value]));
   const competitors = data.series.filter((s) => s.participant.kind !== "passive_benchmark" && s.participant.active !== false);
 
   const actives: number[][] = [];
   const pre = competitors.map((c) => {
-    const pts = toPts(c.snapshots);
+    const pts = c.participant.start_date === data.exp.start_date ? withBase(toPts(c.snapshots),c.participant.start_date,c.participant.initial_capital) : toPts(c.snapshots);
     const bmWin = pts.map((p) => ({ date: p.date, value: bmByDate.get(p.date) })).filter((p): p is DailyPoint => p.value != null);
     const pAligned = pts.filter((p) => bmByDate.has(p.date));
     const a = align(dailyReturns(pAligned), dailyReturns(bmWin));
@@ -87,7 +89,7 @@ export async function loadCompetition(): Promise<CompetitionData | null> {
     return m;
   };
   const bmIdx = idx(bm);
-  const cIdx = competitors.map((c) => ({ key: c.participant.slug, m: idx(toPts(c.snapshots)) }));
+  const cIdx = competitors.map((c) => ({ key: c.participant.slug, m: idx(c.participant.start_date === data.exp.start_date ? withBase(toPts(c.snapshots),c.participant.start_date,c.participant.initial_capital) : toPts(c.snapshots)) }));
   const points = dates.map((d) => {
     const row: Record<string, number | string | null> = { date: d, __bm: bmIdx.get(d) ?? null };
     for (const c of cIdx) row[c.key] = c.m.get(d) ?? null;
