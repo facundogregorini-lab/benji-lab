@@ -1,11 +1,13 @@
 import "server-only";
 import { sql, logError } from "@/lib/db";
 import { flags } from "@/lib/env";
-import { getConfig, getCurrentExperiment, getLedger, getParticipants } from "@/lib/data/repo";
+import { getConfig, getCurrentExperiment, getLedger, getParticipants, getLatestUniverse } from "@/lib/data/repo";
 import { replayLedger } from "@/lib/portfolio/ledger";
 import { getBroker, BrokerRejection, type BrokerAdapter, type BrokerOrder } from "@/lib/brokers";
 import { sleep } from "@/lib/http";
 import { nyDate } from "@/lib/calendar/time";
+import { getLatestTrades } from "@/lib/integrations/alpaca/data";
+import { executionBuyCheck, isFreshExecutionPrice, type ExecutionHolding } from "@/lib/risk/execution-check";
 
 /**
  * Motor de ejecución. Separado del análisis: sólo envía órdenes que el motor de riesgo aprobó y
@@ -159,6 +161,9 @@ export async function executePendingOrders(tradingDate: string) {
 }
 
 async function executeFor(broker: BrokerAdapter, experimentId: string, participantId: string, tradingDate: string, config: Awaited<ReturnType<typeof getConfig>>["config"]) {
+  await syncOpenOrders(config.simulated_commission_bps, broker);
+  const unresolved = await sql()`select 1 from orders where participant_id = ${participantId} and status in ('submitted','accepted','partially_filled') limit 1`;
+  if (unresolved.length) return { submitted: 0, skipped: "Órdenes anteriores todavía sin conciliar" };
   // Órdenes de la IA: sólo las de decisiones de hoy. Manuales: las creadas hoy (hora NY).
   const pending = await sql()<OrderRow[]>`
     select o.* from orders o left join decisions d on d.id = o.decision_id
@@ -172,33 +177,69 @@ async function executeFor(broker: BrokerAdapter, experimentId: string, participa
   const sells = pending.filter((o) => o.side === "sell");
   const buys = pending.filter((o) => o.side === "buy");
 
+  const preSellBook = replayLedger(await getLedger(participantId));
+  const availableQty = new Map([...preSellBook.positions].map(([symbol, position]) => [symbol, position.qty]));
   for (const o of sells) {
     if (await killSwitchOn(experimentId)) {
       result.killSwitch = true;
       break;
     }
+    if (o.qty == null || o.qty <= 0 || o.qty > (availableQty.get(o.symbol) ?? 0) + 1e-9) {
+      await event(o.id, "deferred", { reason: "INSUFFICIENT_SETTLED_POSITION" });
+      continue;
+    }
     const r = await submitOne(broker, o, null);
-    if (r.submitted) result.submitted++;
-    else result.rejected++;
+    if (r.submitted) {
+      result.submitted++;
+      availableQty.set(o.symbol, (availableQty.get(o.symbol) ?? 0) - o.qty);
+    } else result.rejected++;
   }
-  if (sells.length) await waitForFills(broker, sells.map((s) => s.id), config.simulated_commission_bps, 90_000);
+  if (sells.length && !(await waitForFills(broker, sells.map((s) => s.id), config.simulated_commission_bps, 90_000))) return { ...result, skipped: "Ventas aún pendientes" };
+  if (!buys.length || result.killSwitch) return result;
 
-  // Efectivo interno disponible (ledger) menos compras ya enviadas y aún no ejecutadas.
+  // Conservative live marks and reserved projected exposures, separate from the agent's historical marks.
   const book = replayLedger(await getLedger(participantId));
-  const inflight = await sql()<{ n: number | null }[]>`
-    select coalesce(sum(coalesce(notional, qty * reference_price)), 0) as n from orders
-    where participant_id = ${participantId} and side = 'buy' and status in ('submitted','accepted','partially_filled')`;
-  let available = (book.cash - Number(inflight[0].n ?? 0)) * (1 - config.risk.cash_buffer / 2);
+  const universe = await getLatestUniverse();
+  const sectors = new Map((universe?.members ?? []).map(m => [m.symbol, m.sector]));
+  const openPositions = [...book.positions.values()].filter(p => p.qty > 0);
+  const symbols = [...new Set([...openPositions.map(p => p.symbol), ...buys.map(o => o.symbol)])];
+  let quotes: Awaited<ReturnType<typeof getLatestTrades>>;
+  try { quotes = await getLatestTrades(symbols); }
+  catch {
+    for (const o of buys) await event(o.id, "deferred", { reason: "MARKET_DATA_UNAVAILABLE" });
+    return { ...result, skipped: "Cotizaciones no disponibles" };
+  }
+  const fresh = (symbol: string) => isFreshExecutionPrice(quotes[symbol]?.p, quotes[symbol]?.t, Date.now());
+  if (openPositions.some(p => !fresh(p.symbol))) {
+    for (const o of buys) await event(o.id, "deferred", { reason: "STALE_PORTFOLIO_MARK" });
+    return { ...result, skipped: "Cotizaciones de cartera vencidas" };
+  }
+  const holdings: ExecutionHolding[] = openPositions.map(p => ({ symbol: p.symbol, value: p.qty * quotes[p.symbol].p, sector: sectors.get(p.symbol) ?? "Unknown" }));
+  let available = book.cash;
 
   for (const o of buys) {
     if (result.killSwitch || (await killSwitchOn(experimentId))) {
       result.killSwitch = true;
       break;
     }
-    const r = await submitOne(broker, o, available);
+    if (!fresh(o.symbol) || openPositions.some(p => !fresh(p.symbol))) {
+      await event(o.id, "deferred", { reason: "STALE_EXECUTION_MARK" });
+      continue;
+    }
+    const price = quotes[o.symbol].p;
+    const amount = o.notional ?? (o.qty ?? 0) * price * 1.02;
+    const fee = amount * config.simulated_commission_bps / 1e4;
+    const sector = sectors.get(o.symbol) ?? "Unknown";
+    const reason = executionBuyCheck({ holdings, symbol: o.symbol, sector, cash: available, amount, fee, limits: config.risk });
+    if (reason) {
+      await event(o.id, "deferred", { reason, mark: price, mark_at: quotes[o.symbol].t });
+      continue;
+    }
+    const r = await submitOne(broker, { ...o, reference_price: price }, available);
     if (r.submitted) {
       result.submitted++;
-      available -= o.notional ?? (o.qty ?? 0) * (o.reference_price ?? 0);
+      available -= amount + fee;
+      holdings.push({ symbol: o.symbol, value: amount, sector });
     } else result.rejected++;
   }
   if (buys.length) await waitForFills(broker, buys.map((b) => b.id), config.simulated_commission_bps, 60_000);
