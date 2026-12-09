@@ -1,6 +1,7 @@
 import "server-only";
 import { sql } from "@/lib/db";
 import { flags } from "@/lib/env";
+import { getBroker } from "@/lib/brokers";
 import { getCloses, getConfig, getCurrentExperiment, getLatestUniverse, getParticipants } from "@/lib/data/repo";
 import { portfolioContext } from "@/lib/intelligence/context";
 import { evaluateProposals } from "@/lib/risk/engine";
@@ -38,7 +39,7 @@ export async function placeManualOrder(
   const current = portfolio.positions.find((x) => x.symbol === symbol);
   const curWeight = current?.weight ?? 0;
   const action = target > curWeight ? "buy" : target < curWeight ? "sell" : "hold";
-  const paper = exp.status === "active" && config.execution_mode === "paper" && flags.hasAlpaca();
+  const paper = exp.status === "active" && config.execution_mode === "paper" && getBroker().isConfigured();
   const isMock = exp.is_mock;
 
   return sql().begin(async (tx) => {
@@ -80,7 +81,7 @@ export async function placeManualOrder(
       const byQty = o.side === "sell";
       await tx`insert into orders (experiment_id, participant_id, decision_id, risk_evaluation_id, client_order_id, broker, symbol, side,
           notional, qty, reference_price, status, is_mock, origin, note)
-        values (${exp.id}, ${p.id}, ${d.id}, ${re.id}, ${clientOrderId(d.id, o.side)}, ${paper ? "alpaca_paper" : "dry_run"},
+        values (${exp.id}, ${p.id}, ${d.id}, ${re.id}, ${clientOrderId(d.id, o.side)}, ${paper ? getBroker().id : "dry_run"},
           ${o.symbol}, ${o.side}, ${byQty ? null : o.notional}, ${byQty ? o.qty : null}, ${o.price}, ${paper ? "pending" : "dry_run"}, ${isMock}, 'manual', ${note})`;
     }
     return { approved: ev.approved, reasons: ev.reasons, order: ev.order ?? null, paper };

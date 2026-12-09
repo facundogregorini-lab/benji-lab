@@ -127,7 +127,7 @@ export async function generateMonthlyReport(month: string) {
       jsonb_array_elements(re.reasons) r
     where d.participant_id = ${ai.id} and not d.dry_run and to_char(d.trading_date,'YYYY-MM') = ${month} group by 1 order by 2 desc`;
   const orders = await sql()<{ status: string; n: number; slip: number | null }[]>`
-    select status, count(*)::int as n, avg(slippage_bps) as slip from orders where participant_id = ${ai.id} and broker = 'alpaca_paper'
+    select status, count(*)::int as n, avg(slippage_bps) as slip from orders where participant_id = ${ai.id} and broker <> 'dry_run'
       and to_char(created_at at time zone 'America/New_York','YYYY-MM') = ${month} group by status`;
   const errors = await sql()<{ n: number }[]>`select count(*)::int as n from error_logs where to_char(at at time zone 'America/New_York','YYYY-MM') = ${month}`;
   const lessons = await sql()<{ symbol: string; verdict: string; explanation: string; lesson: string | null }[]>`

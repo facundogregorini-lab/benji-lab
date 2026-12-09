@@ -12,7 +12,7 @@ import type { Analysis } from "@/lib/agent/schema";
 import type { Pricing, Usage } from "@/lib/agent/pricing";
 import { evaluateProposals, type Proposal } from "@/lib/risk/engine";
 import { monthOf } from "@/lib/calendar/time";
-import { getAsset } from "@/lib/integrations/alpaca/trading";
+import { getBroker } from "@/lib/brokers";
 import { replayLedger } from "@/lib/portfolio/ledger";
 import type { ExperimentConfig } from "./config";
 
@@ -63,9 +63,9 @@ async function fractionableMap(symbols: string[], useBroker: boolean): Promise<M
       continue;
     }
     try {
-      const a = await getAsset(s);
+      const a = (await getBroker().getAsset(s)) ?? { fractionable: false, tradable: false };
       m.set(s, a.fractionable && a.tradable);
-      await sql()`insert into data_cache (key, value, source, expires_at) values (${key}, ${sql().json({ fractionable: a.fractionable, tradable: a.tradable })}, 'alpaca:/v2/assets', now() + interval '7 days')
+      await sql()`insert into data_cache (key, value, source, expires_at) values (${key}, ${sql().json({ fractionable: a.fractionable, tradable: a.tradable })}, ${`broker:${getBroker().id}:asset`}, now() + interval '7 days')
         on conflict (key) do update set value = excluded.value, fetched_at = now(), expires_at = excluded.expires_at`;
     } catch {
       m.set(s, false); // conservador: sin dato → sólo acciones enteras
@@ -78,7 +78,7 @@ async function turnoverLast30d(participantId: string, portfolioValue: number): P
   if (portfolioValue <= 0) return 0;
   const r = await sql()<{ t: number | null }[]>`
     select coalesce(sum(filled_qty * filled_avg_price), 0) as t from orders
-    where participant_id = ${participantId} and broker = 'alpaca_paper' and filled_at > now() - interval '30 days'`;
+    where participant_id = ${participantId} and broker <> 'dry_run' and filled_at > now() - interval '30 days'`;
   return Number(r[0]?.t ?? 0) / 2 / portfolioValue;
 }
 
@@ -304,7 +304,7 @@ async function analyze(
     const p = prices.get(s);
     if (p) priceMap.set(s, p.close);
   }
-  const useBroker = !f.dryRun && flags.hasAlpaca();
+  const useBroker = !f.dryRun && getBroker().isConfigured();
   const fractionable = await fractionableMap(proposalSymbols, useBroker);
   const month = await aiCostForMonth(monthOf(opts.tradingDate));
   const killSwitch = config.kill_switch || flags.hardKillSwitch();
@@ -344,7 +344,7 @@ async function analyze(
       const byQty = o.side === "sell" || !(fractionable.get(o.symbol) ?? false);
       await sql()`insert into orders (experiment_id, participant_id, decision_id, risk_evaluation_id, client_order_id, broker, symbol, side,
           notional, qty, reference_price, status, is_mock)
-        values (${experimentId}, ${ai.id}, ${o.decisionId}, ${re.id}, ${clientOrderId(o.decisionId, o.side)}, ${f.dryRun ? "dry_run" : "alpaca_paper"},
+        values (${experimentId}, ${ai.id}, ${o.decisionId}, ${re.id}, ${clientOrderId(o.decisionId, o.side)}, ${f.dryRun ? "dry_run" : getBroker().id},
           ${o.symbol}, ${o.side}, ${byQty ? null : o.notional}, ${byQty ? o.qty : null}, ${o.price}, ${f.dryRun ? "dry_run" : "pending"}, ${f.isMock})
         on conflict (client_order_id) do nothing`;
       ordersCreated++;
