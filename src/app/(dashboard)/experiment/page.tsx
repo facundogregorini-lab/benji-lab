@@ -31,7 +31,7 @@ export default async function ExperimentPage() {
 
   return (
     <>
-      <PageHeader title="Experimento" description={`${exp.name} · configuración v${version}`} right={<Badge tone={exp.status === "active" ? "pos" : "neutral"}>{exp.status}</Badge>} />
+      <PageHeader title="Metodología" description={`Configuración v${version}`} right={<Badge tone={exp.status === "active" ? "pos" : "neutral"}>{exp.status}</Badge>} />
       <div className="grid gap-6 xl:grid-cols-2">
         <Card>
           <CardHeader title="Protocolo" description="Detalle completo en EXPERIMENT_PROTOCOL.md" />
