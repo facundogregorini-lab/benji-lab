@@ -2,7 +2,7 @@ import type { AgentProfile, ExperimentConfig } from "./config";
 
 export type AgentIdentity={id:string;slug:string;model:string|null;start_date:string|null;active:boolean;kind:string};
 export function profileFor(p:AgentIdentity,c:ExperimentConfig):AgentProfile|undefined{
- return c.agent_profiles.find(a=>a.id===p.id&&a.status==="active");
+ return c.agent_profiles.find(a=>a.id===p.id&&p.slug==="agent-"+a.id&&a.model===p.model&&a.status==="active"&&p.kind==="ai_agent");
 }
 export function configForAgent(p:AgentIdentity,c:ExperimentConfig):ExperimentConfig{
  if(p.slug==="ai-main")return c;
