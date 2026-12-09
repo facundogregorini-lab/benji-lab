@@ -119,7 +119,7 @@ async function runAnalysisLocked(opts: AnalysisOptions): Promise<Record<string,u
       const rebalance=opts.runType==="manual"?opts.isScheduledRebalance:isRebalanceDay(days,opts.tradingDate,c.rebalance_frequency,ai.start_date);
       if(opts.runType!=="manual"&&!rebalance&&c.analysis_frequency==="weekly_only"){results[ai.slug]={skipped:"Análisis sólo en rebalanceo"};continue;}
       const localOpts={...opts,runType:opts.runType==="manual"?"manual" as const:rebalance?"weekly" as const:"daily" as const,isScheduledRebalance:rebalance};
-      results[ai.slug] = await withParticipantAccount(ai,config,()=>runAnalysisFor(ai,localOpts));
+      results[ai.slug] = flags.mocksAllowed()&&!flags.hasAlpaca()&&ai.slug==="ai-main" ? await runAnalysisFor(ai,localOpts) : await withParticipantAccount(ai,config,()=>runAnalysisFor(ai,localOpts));
     } catch (e) {
       results[ai.slug] = { error: (e as Error).message };
     }
@@ -143,7 +143,7 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
 
   // Presupuesto mensual estricto.
   const spent = await aiCostForMonth(monthOf(nyDate()));
-  const remaining = config.budget.monthly_limit_usd - spent;
+  const remaining = Math.min(config.budget.monthly_limit_usd - spent,profile ? profile.monthly_limit_usd-await aiCostForMonth(monthOf(nyDate()),ai.id):Infinity);
   if (!useMockAgent && remaining <= 0.01) {
     await sql()`insert into agent_runs (experiment_id, participant_id, run_type, trading_date, status, is_mock, dry_run, model_requested, prompt_version, agent_config, settings_version, skip_reason, finished_at)
       values (${exp.id}, ${ai.id}, ${opts.runType}, ${opts.tradingDate}, 'skipped', ${isMock}, ${dryRun}, ${config.model}, ${PROMPT_VERSION}, ${sql().json({})}, ${settingsVersion}, ${`Presupuesto mensual agotado (${spent.toFixed(2)} USD)`}, now())
