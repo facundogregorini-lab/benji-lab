@@ -3,7 +3,7 @@ import { sql } from "@/lib/db";
 import { flags,env } from "@/lib/env";
 import { getCurrentExperiment,getConfig } from "@/lib/data/repo";
 import { getClock,getCalendar,listOrders,getPositions } from "@/lib/integrations/alpaca/trading";
-import { addDays,nyDate } from "@/lib/calendar/time";
+import { addDays,nyDate,nyMinutes,parseHHMM } from "@/lib/calendar/time";
 import { refreshPrices,refreshUniverse } from "@/lib/intelligence/refresh";
 import { runAnalysis } from "@/lib/experiment/analysis";
 async function main(){
@@ -13,7 +13,7 @@ async function main(){
  if(clock.is_open)throw Error("rehearsal is limited to outside market hours");
  const today=nyDate();
  const days=await getCalendar(addDays(today,-10),addDays(today,10));
- const completed=days.filter(d=>d.date<today||(d.date===today&&Date.now()>Date.parse(d.date+"T"+d.close+":00-05:00")+20*60000)).at(-1);
+ const completed=days.filter(d=>d.date<today||(d.date===today&&nyMinutes()>parseHHMM(d.close)+20)).at(-1);
  if(!completed)throw Error("No completed trading session");
  const cutoff=completed.date;
  const tradingDate=days.find(d=>d.date>cutoff)?.date;
@@ -36,4 +36,4 @@ async function main(){
  if(!r?.ok||!r.dryRun||r.isMock)throw Error("Rehearsal unsuccessful");
  console.log("BENJI_REHEARSAL "+JSON.stringify({ok:true,cutoff,tradingDate,result,orders_sent:0}));
 }
-main().catch(()=>{console.log("BENJI_REHEARSAL "+JSON.stringify({ok:false,orders_sent:0}));process.exitCode=1;}).finally(async()=>{await sql().end();});
+main().catch(e=>{console.log("BENJI_REHEARSAL "+JSON.stringify({ok:false,reason:typeof e?.message==="string"&&/^[A-Za-z0-9 ._-]{1,100}$/.test(e.message)?e.message:"source_or_validation_error",status:typeof e?.status==="number"?e.status:null,orders_sent:0}));process.exitCode=1;}).finally(async()=>{await sql().end();});
