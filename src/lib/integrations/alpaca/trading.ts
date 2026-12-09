@@ -91,6 +91,10 @@ export const getCalendar = async (start: string, end: string) =>
 export const getAsset = async (symbol: string) =>
   (await alpacaTrading<AlpacaAsset>(`/v2/assets/${encodeURIComponent(symbol)}`)).data;
 
+/** Read-only catalog of active US equity instruments on the paper host. */
+export const listActiveUsEquities = async () =>
+  (await alpacaTrading<AlpacaAsset[]>("/v2/assets", { query: { status: "active", asset_class: "us_equity" } })).data;
+
 export const getOrder = async (id: string) =>
   (await alpacaTrading<AlpacaOrder>(`/v2/orders/${encodeURIComponent(id)}`)).data;
 
