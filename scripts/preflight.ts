@@ -4,7 +4,6 @@ import { sql } from "@/lib/db";
 import { verifyModel } from "@/lib/agent/runner";
 import { getAccount, getPositions, listOrders, getClock } from "@/lib/integrations/alpaca/trading";
 import { getLatestTrades } from "@/lib/integrations/alpaca/data";
-import { createClient } from "@supabase/supabase-js";
 
 type Check = { name: string; status: "ok" | "failed"; note: string };
 const checks: Check[] = [];
@@ -22,18 +21,15 @@ async function main() {
     return "KILL_SWITCH=true, ALLOW_MOCKS=false";
   });
   await check("Configuración", () => {
-    requireCondition(flags.hasDatabase() && flags.hasOpenAI() && flags.hasAlpaca() && flags.hasSec() && flags.hasSupabaseAuth());
+    requireCondition(flags.hasDatabase() && flags.hasOpenAI() && flags.hasAlpaca() && flags.hasSec() && flags.hasNeonAuth());
     requireCondition(e.CRON_SECRET && e.CRON_SECRET.length >= 32 && adminEmails().length > 0);
     requireCondition(e.APP_URL && new URL(e.APP_URL).protocol === "https:");
     return "Variables obligatorias presentes";
   });
-  await check("Supabase Auth", async () => {
-    requireCondition(e.NEXT_PUBLIC_SUPABASE_URL && e.NEXT_PUBLIC_SUPABASE_ANON_KEY);
-    const supabase = createClient(e.NEXT_PUBLIC_SUPABASE_URL!, e.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { auth: { persistSession: false, autoRefreshToken: false } });
-    const { error } = await supabase.auth.getSession();
-    requireCondition(!error);
-    // This only checks local SDK initialization. Live magic-link login is a separate acceptance test.
-    return "Cliente configurado; falta validar login real por enlace mágico";
+  await check("Neon Auth configuration", () => {
+    requireCondition(flags.hasNeonAuth());
+    requireCondition(new URL(e.NEON_AUTH_BASE_URL!).protocol === "https:");
+    return "Configuración presente; requiere verificar inicio y cierre de sesión en el navegador";
   });
   await check("Base de datos y administradores", async () => {
     const migrations = await sql()<{ version: string }[]>`select version from schema_migrations order by version`;
