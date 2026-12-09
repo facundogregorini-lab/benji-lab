@@ -27,7 +27,7 @@ export interface RunnerResult {
   validationErrors: string[] | null;
   modelResolved: string | null;
   responseIds: string[];
-  toolCalls: { name: string; arguments: string; ms: number; error?: string }[];
+  toolCalls: { name: string; arguments: string; output: string; ms: number; error?: string }[];
   usage: Usage;
   costUsd: number;
   stopReason: string;
@@ -38,7 +38,7 @@ function openai() {
   if (!client) {
     const key = env().OPENAI_API_KEY;
     if (!key) throw new Error("OPENAI_API_KEY no configurada");
-    client = new OpenAI({ apiKey: key, maxRetries: 2, timeout: 240_000 });
+    client = new OpenAI({ apiKey: key, maxRetries: 0, timeout: 240_000 });
   }
   return client;
 }
@@ -82,9 +82,17 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
     store: true, // necesario para encadenar con previous_response_id
   };
 
-  // Estimación de tokens de entrada: ~4 caracteres por token, con margen.
-  let estInput = Math.ceil((p.instructions.length + p.input.length) / 3.2) + 3000;
-  if (worstCaseCallCost(estInput, p.maxOutputTokens, p.pricing) > capUsd) {
+  // Count the actual request, including tools, schema and accumulated conversation.
+  // Fail closed if counting is unavailable; never silently use an optimistic estimate.
+  const countCost = async (input: OpenAI.Responses.ResponseInput, previous_response_id?: string) => {
+    const count = await openai().responses.inputTokens.count({
+      model: base.model, instructions: base.instructions, tools: base.tools, text: base.text,
+      input, ...(previous_response_id ? { previous_response_id } : {}),
+    });
+    return worstCaseCallCost(count.input_tokens, p.maxOutputTokens, p.pricing);
+  };
+  const initialInput: OpenAI.Responses.ResponseInput = [{ role: "user", content: p.input }];
+  if (await countCost(initialInput) > capUsd) {
     result.stopReason = `Presupuesto insuficiente para la primera llamada (tope ${capUsd.toFixed(2)} USD)`;
     return result;
   }
@@ -92,7 +100,7 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
   let toolBudget = p.maxToolCalls;
   let resp = await openai().responses.create({
     ...base,
-    input: [{ role: "user", content: p.input }],
+    input: initialInput,
     tool_choice: toolBudget > 0 ? "auto" : "none",
   });
 
@@ -104,7 +112,10 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
     result.usage = addUsage(result.usage, u);
     result.costUsd += c;
     await p.onUsage?.(resp.id, resp.model, u, c);
-    estInput = u.input_tokens + u.output_tokens + 4000;
+    if (result.costUsd > capUsd) {
+      result.stopReason = "cost_cap_exceeded";
+      return result;
+    }
 
     const calls = resp.output.filter((o): o is OpenAI.Responses.ResponseFunctionToolCall => o.type === "function_call");
     if (!calls.length) break;
@@ -123,13 +134,20 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
           out = { error: `Fallo de herramienta: ${(e as Error).message.slice(0, 200)}` };
         }
       }
-      result.toolCalls.push({ name: call.name, arguments: call.arguments.slice(0, 500), ms: Date.now() - t0, error: (out as { error?: string })?.error });
-      outputs.push({ type: "function_call_output", call_id: call.call_id, output: JSON.stringify(out).slice(0, 60_000) });
+      const serialized = JSON.stringify(out ?? null);
+      const output = serialized.length <= 60_000 ? serialized : JSON.stringify({ error: "Respuesta demasiado grande; solicitá una consulta más acotada." });
+      result.toolCalls.push({ name: call.name, arguments: call.arguments, output, ms: Date.now() - t0, error: (out as { error?: string })?.error });
+      outputs.push({ type: "function_call_output", call_id: call.call_id, output });
     }
 
     // Guardia de costo: si la próxima llamada podría exceder el tope, se fuerza la respuesta final.
-    const forceFinal = toolBudget <= 0 || result.costUsd + 2 * worstCaseCallCost(estInput, p.maxOutputTokens, p.pricing) > capUsd;
-    if (result.costUsd + worstCaseCallCost(estInput, p.maxOutputTokens, p.pricing) > capUsd) {
+    if (round === 39) {
+      result.stopReason = "tool_round_limit";
+      return result;
+    }
+    const nextCost = await countCost(outputs, resp.id);
+    const forceFinal = toolBudget <= 0 || result.costUsd + 2 * nextCost > capUsd;
+    if (result.costUsd + nextCost > capUsd) {
       result.stopReason = `Tope de costo alcanzado (${result.costUsd.toFixed(4)} / ${capUsd.toFixed(2)} USD)`;
       return result;
     }
@@ -141,7 +159,7 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
     });
   }
 
-  if (resp.status === "incomplete") {
+  if (resp.status !== "completed") {
     result.stopReason = `Respuesta incompleta: ${resp.incomplete_details?.reason ?? "desconocido"}`;
     return result;
   }
