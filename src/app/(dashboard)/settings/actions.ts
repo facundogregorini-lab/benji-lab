@@ -1,11 +1,12 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/auth/server";
 import { sql } from "@/lib/db";
 import { flags } from "@/lib/env";
 import { getConfig, getCurrentExperiment, saveConfig } from "@/lib/data/repo";
-import { experimentConfigSchema } from "@/lib/experiment/config";
+import { agentProfileSchema, experimentConfigSchema } from "@/lib/experiment/config";
 import { addParticipant, ensureExperiment, startExperiment } from "@/lib/experiment/lifecycle";
 import { verifyModel } from "@/lib/agent/runner";
 import { placeManualOrder } from "@/lib/portfolio/manual";
@@ -102,8 +103,36 @@ export async function toggleKillSwitchAction(_?: ActionState, __?: FormData): Pr
   }, (on) => (on ? "Kill switch activado: no se envían órdenes" : "Kill switch desactivado"));
 }
 
+export async function saveAgentProfileAction(_: ActionState, fd: FormData): Promise<ActionState> {
+  return guard(async (actor) => {
+    await throttle("agent-profile:"+actor, 2);
+    const exp=await getCurrentExperiment();
+    if(!exp) throw Error("No existe experimento");
+    const {config}=await getConfig(exp.id);
+    const id=String(fd.get("profile_id")??"");
+    const existing=config.agent_profiles.find(p=>p.id===id);
+    if(id&&!existing) throw Error("Estrategia no encontrada");
+    if(!existing&&config.agent_profiles.length>=12) throw Error("Máximo de 12 estrategias en borrador");
+    const profile=agentProfileSchema.parse({
+      id:existing?.id??randomUUID(),
+      name:String(fd.get("name")??""),
+      model:String(fd.get("model")??""),
+      mandate:String(fd.get("mandate")??""),
+      risk:{...config.risk,max_position_weight:pct(fd,"max_position_weight"),max_sector_weight:pct(fd,"max_sector_weight"),max_positions:num(fd,"max_positions")},
+      analysis_frequency:String(fd.get("analysis_frequency")),
+      rebalance_frequency:String(fd.get("rebalance_frequency")),
+      status:"draft",
+    });
+    if(config.agent_profiles.some(p=>p.id!==profile.id&&p.name.toLowerCase()===profile.name.toLowerCase()))throw Error("Ya existe una estrategia con ese nombre");
+    const profiles=existing?config.agent_profiles.map(p=>p.id===profile.id?profile:p):[...config.agent_profiles,profile];
+    return saveConfig(exp.id,{...config,agent_profiles:profiles},actor,"Estrategia en borrador: "+profile.name);
+  },()=> "Estrategia guardada en borrador. No se programan análisis ni órdenes.");
+}
+
 export async function addParticipantAction(_: ActionState, fd: FormData): Promise<ActionState> {
   return guard(async (actor) => {
+    const exp=await getCurrentExperiment();
+    if(exp?.status==="active") throw Error("La activación de nuevas carteras requiere aislamiento de ejecución. Configurá una estrategia en borrador.");
     const kind = fd.get("kind") === "human" ? "human" : "ai_agent";
     const model = String(fd.get("model") ?? "").trim() || undefined;
     if (kind === "ai_agent") {
