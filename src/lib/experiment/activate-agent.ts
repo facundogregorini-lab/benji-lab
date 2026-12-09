@@ -19,14 +19,14 @@ export async function activateAgent(profileId:string,slot:number,actor:string){
  if(!profile)throw Error("Estrategia no encontrada o ya activada");
  checkModel(profile.model);
  if(!(await verifyModel(profile.model)).ok)throw Error("Modelo no disponible");
- const account_fingerprint=await verifyDedicatedAccount(slot,exp.initial_capital,config);
+ const {account_fingerprint,primary_account_fingerprint}=await verifyDedicatedAccount(slot,exp.initial_capital,config);
  const today=nyDate();
  const days=await tradingDays(addDays(today,-2),addDays(today,14));
  const start=nextTradingDay(days,today);
  if(!start)throw Error("No hay próxima sesión bursátil");
  const startDate=start<exp.start_date?exp.start_date:start;
  const activated=agentProfileSchema.parse({...profile,status:"active",account_slot:slot,account_fingerprint});
- const next=experimentConfigSchema.parse({...config,agent_profiles:config.agent_profiles.map(p=>p.id===profileId?activated:p)});
+ const next=experimentConfigSchema.parse({...config,primary_account_fingerprint,agent_profiles:config.agent_profiles.map(p=>p.id===profileId?activated:p)});
  await sql().begin(async tx=>{
   const [locked]=await tx<{status:string}[]>`select status from experiments where id=${exp.id} for update`;
   const [current]=await tx<{version:number}[]>`select version from settings_versions where experiment_id=${exp.id} order by version desc limit 1 for update`;
