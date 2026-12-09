@@ -6,7 +6,7 @@ const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "Benji Lab",
+  title: "Benji",
   description: "Gestión de cartera, análisis de mercado y seguimiento de rendimiento.",
   robots: { index: false, follow: false },
 };
