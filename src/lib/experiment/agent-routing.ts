@@ -16,6 +16,6 @@ export function accountSlotFor(p:AgentIdentity,c:ExperimentConfig):number{
  if(!a?.account_slot||!a.account_fingerprint)throw Error("Agente sin cuenta paper verificada");
  return a.account_slot;
 }
-export function eligibleAgents(parts:AgentIdentity[],c:ExperimentConfig,date:string){
+export function eligibleAgents<T extends AgentIdentity>(parts:T[],c:ExperimentConfig,date:string){
  return parts.filter(p=>p.kind==="ai_agent"&&p.active&&!!p.start_date&&p.start_date<=date&&(p.slug==="ai-main"||!!profileFor(p,c)));
 }
