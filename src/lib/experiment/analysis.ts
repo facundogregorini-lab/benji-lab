@@ -11,7 +11,7 @@ import { mockAnalysis } from "@/lib/agent/mock";
 import type { Analysis } from "@/lib/agent/schema";
 import type { Pricing, Usage } from "@/lib/agent/pricing";
 import { evaluateProposals, type Proposal } from "@/lib/risk/engine";
-import { monthOf } from "@/lib/calendar/time";
+import { monthOf, nyDate } from "@/lib/calendar/time";
 import { getBroker } from "@/lib/brokers";
 import { sourcesInUse, priceSource } from "@/lib/intelligence/sources";
 import { replayLedger } from "@/lib/portfolio/ledger";
@@ -127,7 +127,7 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   if (!config.agent_enabled && opts.runType !== "manual") return { skipped: "Agente suspendido en Settings" };
 
   // Presupuesto mensual estricto.
-  const spent = await aiCostForMonth(monthOf(opts.tradingDate));
+  const spent = await aiCostForMonth(monthOf(nyDate()));
   const remaining = config.budget.monthly_limit_usd - spent;
   if (!useMockAgent && remaining <= 0.01) {
     await sql()`insert into agent_runs (experiment_id, participant_id, run_type, trading_date, status, is_mock, dry_run, model_requested, prompt_version, agent_config, settings_version, skip_reason, finished_at)
@@ -320,7 +320,7 @@ async function analyze(
   }
   const useBroker = !f.dryRun && getBroker().isConfigured();
   const fractionable = await fractionableMap(proposalSymbols, useBroker);
-  const month = await aiCostForMonth(monthOf(opts.tradingDate));
+  const month = await aiCostForMonth(monthOf(nyDate()));
   const killSwitch = config.kill_switch || flags.hardKillSwitch();
   const proposals: Proposal[] = analysis.decisions.map((d) => ({
     decisionId: decisionIds.get(d.symbol.toUpperCase())!,
