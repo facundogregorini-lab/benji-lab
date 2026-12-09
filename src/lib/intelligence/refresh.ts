@@ -22,6 +22,7 @@ export async function refreshUniverse() {
   const content = res.members.map((m) => `${m.symbol}|${m.sector}`).sort().join("\n");
   const hash = createHash("sha256").update(content).digest("hex");
   const prev = await getLatestUniverse();
+  await sql()`insert into data_cache (key, value, source) values (${"universe:eligibility:" + res.asOf}, ${sql().json({ excluded, unmatched: res.unmatched, reported_count: raw.members.length, eligible_count: res.members.length })}, 'ssga+alpaca') on conflict (key) do update set value = excluded.value, fetched_at = now()`;
   const exists = await sql()`select 1 from universe_snapshots where as_of = ${res.asOf} and content_hash = ${hash}`;
   if (exists.length) return { asOf: res.asOf, changed: false, count: res.members.length, unmatched: res.unmatched, excluded };
 
