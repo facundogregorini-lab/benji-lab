@@ -38,7 +38,7 @@ async function withLock<T>(job: JobName, key: string, ctx: JobContext, fn: () =>
     insert into job_runs (job, run_key, trigger) values (${job}, ${key}, ${ctx.trigger})
     on conflict (job, run_key) do update set status = 'running', started_at = now(), error = null, trigger = excluded.trigger
       where job_runs.status = 'failed' or (job_runs.status = 'running' and job_runs.started_at < now() - interval '15 minutes')
-        or ${ctx.force}
+        or (${ctx.force} and job_runs.status <> 'running')
     returning id`;
   if (!ins[0]) return { skipped: `Ya ejecutado (${job} ${key})` };
   const id = ins[0].id;
@@ -91,7 +91,8 @@ export async function runJob(job: JobName, ctx: JobContext) {
       const prep = await sql()<{ status: string }[]>`select status from job_runs where job = 'prepare' and run_key = ${ctx.today}`;
       if (!ctx.force && prep[0]?.status !== "succeeded") return { skipped: `prepare no finalizó hoy (${prep[0]?.status ?? "sin ejecutar"})` };
       return withLock(job, ctx.today, ctx, async () => {
-        const exp = await ensureExperiment();
+        const exp = await getCurrentExperiment();
+        if (!exp || exp.status !== "active" || !exp.start_date || ctx.today < exp.start_date) return { skipped: "Experimento no activo o antes de la fecha de inicio" };
         const { config } = await getConfig(exp.id);
         const rebalance = isRebalanceDay(days, ctx.today, config.rebalance_frequency, exp.start_date);
         if (!rebalance && config.analysis_frequency === "weekly_only") return { skipped: "Sólo análisis semanal configurado" };
@@ -105,6 +106,7 @@ export async function runJob(job: JobName, ctx: JobContext) {
         if (!ctx.force && (nyMinutes() < 9 * 60 + 35 || nyMinutes() > close - 10)) return { skipped: "Fuera de la ventana de ejecución" };
         const exp = await getCurrentExperiment();
         const cfg = exp ? (await getConfig(exp.id)).config : null;
+        if (!exp || exp.status !== "active" || !exp.start_date || ctx.today < exp.start_date) return { skipped: "Experimento no activo" };
         const result = await executePendingOrders(ctx.today);
         const synced = cfg ? await syncOpenOrders(cfg.simulated_commission_bps) : 0;
         return { result, synced };
