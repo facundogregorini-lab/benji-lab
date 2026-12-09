@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { requireAdmin } from "@/lib/auth/server";
+import { latestRalliesBenchmark } from "@/lib/intelligence/sources/rallies";
+import { env } from "@/lib/env";
 import { loadCompetition } from "@/lib/dashboard/competition";
 import { CompetitionChart } from "@/components/charts/competition-chart";
 import { Badge, Card, CardBody, CardHeader, Empty, PageHeader, Table, Td, Th } from "@/components/ui";
@@ -23,6 +25,7 @@ export default async function OverviewPage() {
       </>
     );
   }
+  const external = env().RALLIES_BENCHMARK_ENABLED === "true" ? await latestRalliesBenchmark() : null;
   const series = [
     ...data.rows.map((r) => ({ key: r.key, name: r.name, color: r.color })),
     { key: data.benchmark.key, name: "S&P 500", color: data.benchmark.color, dashed: true },
@@ -105,6 +108,24 @@ export default async function OverviewPage() {
           “Le gana” sólo si el exceso medio es positivo y p ajustado &lt; 0,05. Un exceso positivo sin significancia puede ser suerte. Los participantes que se suman tarde se
           comparan contra el S&amp;P en su propia ventana.
         </p>
+      </Card>
+      <Card className="mt-6">
+        <CardHeader title="Referencia externa · Rallies AI Arena" description="Referencia de terceros, separada de SPY y del cálculo de significancia del experimento." />
+        <CardBody>
+          {external ? (
+            <div className="space-y-3 text-sm">
+              <p className="text-muted">Observado: {external.value.observedAt} · No se imputan fechas, retornos ni modelos ausentes.</p>
+              <details className="rounded-md border border-border p-3">
+                <summary className="cursor-pointer font-medium">Consultar respuesta original del proveedor</summary>
+                <pre className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(external.value.payload, null, 2)}</pre>
+              </details>
+              <p className="text-xs text-muted">La comparación normalizada requiere validar identificadores de fondos, unidades y períodos con respuestas reales. No se usa este contenido para tomar decisiones.</p>
+            </div>
+          ) : (
+            <Empty title="Sin referencia externa capturada">Conectar Rallies y habilitar RALLIES_BENCHMARK_ENABLED para guardar observaciones prospectivas.</Empty>
+          )}
+          <a className="mt-3 inline-block text-xs underline" href="https://rallies.ai/portfolios/arena" target="_blank" rel="noreferrer">Ver Arena en Rallies</a>
+        </CardBody>
       </Card>
     </>
   );
