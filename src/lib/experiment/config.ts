@@ -9,11 +9,11 @@ export const reasoningEffort = z.enum(["low", "medium", "high", "xhigh", "max"])
 export const researchConfigSchema = z.object({
  enabled:z.boolean().default(false),
  model:z.enum(["gpt-6.2-sol","gpt-6.2-astra"]).default("gpt-6.2-sol"),
- reasoning_effort:reasoningEffort.default("low"),
- max_output_tokens:z.number().int().min(1000).max(12000).default(3000),
- max_tool_calls:z.number().int().min(1).max(30).default(8),
- max_evidence_chars:z.number().int().min(4000).max(80000).default(32000),
- budget_fraction:z.number().min(.05).max(.5).default(.2),
+ reasoning_effort:reasoningEffort.default("medium"),
+ max_output_tokens:z.number().int().min(1000).max(12000).default(5000),
+ max_tool_calls:z.number().int().min(1).max(30).default(12),
+ max_evidence_chars:z.number().int().min(4000).max(80000).default(60000),
+ budget_fraction:z.number().min(.05).max(.5).default(.3),
 });
 export const riskConfigSchema = z.object({
   max_position_weight: z.number().min(0.01).max(1).default(0.2),
@@ -39,6 +39,9 @@ export const agentProfileSchema = z.object({
   name: z.string().trim().min(2).max(60),
   model: z.string().trim().min(1).max(120),
   mandate: z.string().trim().min(10).max(6000),
+  research:researchConfigSchema.optional(),
+  reasoning_effort_daily:reasoningEffort.optional(),
+  reasoning_effort_weekly:reasoningEffort.optional(),
   risk: riskConfigSchema,
   analysis_frequency: z.enum(["daily","weekly_only"]),
   rebalance_frequency: z.enum(["weekly","biweekly","monthly"]),
