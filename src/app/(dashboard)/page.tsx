@@ -1,132 +1,44 @@
 import Link from "next/link";
 import { requireAdmin } from "@/lib/auth/server";
-import { latestRalliesBenchmark } from "@/lib/intelligence/sources/rallies";
-import { env } from "@/lib/env";
 import { loadCompetition } from "@/lib/dashboard/competition";
+import { loadLabStatus } from "@/lib/dashboard/lab-status";
 import { CompetitionChart } from "@/components/charts/competition-chart";
-import { Badge, Card, CardBody, CardHeader, Empty, PageHeader, Table, Td, Th } from "@/components/ui";
-import { SIG_LABEL, fmtDate, fmtP, fmtPct, fmtUsd } from "@/lib/format";
-import { MIN_OBS_TEST } from "@/lib/metrics/significance";
+import { fmtPct,fmtUsd,fmtDate } from "@/lib/format";
+import { ArrowUpRight, Brain, ChartNoAxesCombined, Database, FlaskConical, ShieldCheck, Clock3, Activity, CheckCircle2, Circle, Sparkles } from "lucide-react";
+import { nyDate } from "@/lib/calendar/time";
 
-const sigTone = { outperforming_significant: "pos", underperforming: "neg", not_significant: "neutral", insufficient_data: "neutral" } as const;
-
-export default async function OverviewPage() {
-  await requireAdmin();
-  const data = await loadCompetition();
-  if (!data) {
-    return (
-      <>
-        <PageHeader title="Competencia" />
-        <Card>
-          <Empty title="Todavía no hay experimento">
-            Creá el experimento desde <Link className="underline" href="/settings">Configuración</Link>.
-          </Empty>
-        </Card>
-      </>
-    );
-  }
-  const external = env().RALLIES_BENCHMARK_ENABLED === "true" ? await latestRalliesBenchmark() : null;
-  const series = [
-    ...data.rows.map((r) => ({ key: r.key, name: r.name, color: r.color })),
-    { key: data.benchmark.key, name: "S&P 500", color: data.benchmark.color, dashed: true },
-  ];
-  const hasData = data.points.length > 1;
-
-  return (
-    <>
-      <PageHeader
-        title="Competencia"
-        description={
-          data.experiment.startDate
-            ? `USD 10.000 por participante desde el ${fmtDate(data.experiment.startDate)} · benchmark: SPY con dividendos reinvertidos`
-            : "Experimento en borrador: todavía no empezó la comparación real"
-        }
-      />
-
-      <Card className="mb-6">
-        <CardBody className="pt-5">
-          {hasData ? (
-            <CompetitionChart points={data.points} series={series} />
-          ) : (
-            <Empty title="Sin historia todavía">El gráfico aparece después del primer cierre de mercado con el experimento activo.</Empty>
-          )}
-        </CardBody>
-      </Card>
-
-      <Card>
-        <CardHeader
-          title="¿Alguien le gana al S&P 500?"
-          description={`Test unilateral sobre el exceso diario vs. SPY (errores Newey-West), corregido por comparaciones múltiples (Holm). Requiere al menos ${MIN_OBS_TEST} días.`}
-          action={<Link href="/settings#participantes" className="text-xs text-muted hover:text-fg">+ Agregar participante</Link>}
-        />
-        <div className="overflow-x-auto">
-          <Table>
-            <thead>
-              <tr>
-                <Th>Participante</Th>
-                <Th className="text-right">Valor</Th>
-                <Th className="text-right">Retorno</Th>
-                <Th className="text-right">S&amp;P mismo período</Th>
-                <Th className="text-right">Exceso</Th>
-                <Th className="text-right">Neto de costo IA</Th>
-                <Th className="text-right">Días</Th>
-                <Th className="text-right">p (Holm)</Th>
-                <Th>Veredicto</Th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.rows.map((r) => (
-                <tr key={r.id}>
-                  <Td>
-                    <div className="flex items-center gap-2">
-                      <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: r.color }} aria-hidden />
-                      <span className="font-medium">{r.name}</span>
-                    </div>
-                    <div className="pl-[18px] text-[11px] text-muted">{r.kind === "human" ? "Cartera manual" : `OpenAI · ${r.model}`}</div>
-                  </Td>
-                  <Td className="tabular text-right">{fmtUsd(r.value)}</Td>
-                  <Td className="tabular text-right">{fmtPct(r.cumulativeReturn)}</Td>
-                  <Td className="tabular text-right text-muted">{fmtPct(r.benchmarkSameWindow)}</Td>
-                  <Td className={`tabular text-right ${r.excessReturn != null && r.excessReturn > 0 ? "text-pos" : r.excessReturn != null && r.excessReturn < 0 ? "text-neg" : ""}`}>
-                    {fmtPct(r.excessReturn)}
-                  </Td>
-                  <Td className="tabular text-right">{r.kind === "human" ? "—" : fmtPct(r.netOfAiCost)}</Td>
-                  <Td className="tabular text-right">{r.significance.n}</Td>
-                  <Td className="tabular text-right">{fmtP(r.significance.pValueAdjusted)}</Td>
-                  <Td>
-                    <Badge tone={sigTone[r.significance.verdict]}>{SIG_LABEL[r.significance.verdict]}</Badge>
-                    {r.significance.verdict !== "outperforming_significant" && r.significance.daysNeededEstimate != null && r.significance.daysNeededEstimate > r.significance.n && (
-                      <div className="mt-0.5 text-[11px] text-muted">≈{r.significance.daysNeededEstimate} días para poder afirmarlo si el ritmo se mantiene</div>
-                    )}
-                  </Td>
-                </tr>
-              ))}
-            </tbody>
-          </Table>
-        </div>
-        <p className="border-t border-border px-5 py-3 text-[11px] text-muted">
-          “Le gana” sólo si el exceso medio es positivo y p ajustado &lt; 0,05. Un exceso positivo sin significancia puede ser suerte. Los participantes que se suman tarde se
-          comparan contra el S&amp;P en su propia ventana.
-        </p>
-      </Card>
-      <Card className="mt-6">
-        <CardHeader title="Referencia externa · Rallies AI Arena" description="Referencia de terceros, separada de SPY y del cálculo de significancia del experimento." />
-        <CardBody>
-          {external ? (
-            <div className="space-y-3 text-sm">
-              <p className="text-muted">Observado: {external.value.observedAt} · No se imputan fechas, retornos ni modelos ausentes.</p>
-              <details className="rounded-md border border-border p-3">
-                <summary className="cursor-pointer font-medium">Consultar respuesta original del proveedor</summary>
-                <pre className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(external.value.payload, null, 2)}</pre>
-              </details>
-              <p className="text-xs text-muted">La comparación normalizada requiere validar identificadores de fondos, unidades y períodos con respuestas reales. No se usa este contenido para tomar decisiones.</p>
-            </div>
-          ) : (
-            <Empty title="Sin referencia externa capturada">Conectar Rallies y habilitar RALLIES_BENCHMARK_ENABLED para guardar observaciones prospectivas.</Empty>
-          )}
-          <a className="mt-3 inline-block text-xs underline" href="https://rallies.ai/portfolios/arena" target="_blank" rel="noreferrer">Ver Arena en Rallies</a>
-        </CardBody>
-      </Card>
-    </>
-  );
+const n=(v:number|null|undefined)=>Number(v??0).toLocaleString("es-AR");
+const labels:Record<string,string>={buy:"Comprar",sell:"Vender",hold:"Mantener",avoid:"Evitar"};
+const linkStyle="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-border-strong bg-panel-2 px-4 text-sm font-semibold hover:border-accent/60";
+export default async function OverviewPage(){
+ await requireAdmin();
+ const [data,lab]=await Promise.all([loadCompetition(),loadLabStatus()]);
+ if(!data||!lab)return <div className="rounded-3xl border border-border bg-panel p-8"><h1 className="text-2xl font-semibold">Creá tu laboratorio</h1><Link className={linkStyle+" mt-5"} href="/settings">Configurar experimento</Link></div>;
+ const ai=data.rows.find(r=>r.key==="ai-main")??data.rows[0];
+ const initial=lab.experiment.initial_capital;
+ const hasHistory=data.points.length>1;
+ const started=!!lab.experiment.start_date&&nyDate()>=lab.experiment.start_date;
+ const latest=lab.run;
+ const series=[...data.rows.map(r=>({key:r.key,name:r.name,color:r.color})),{key:data.benchmark.key,name:"S&P 500",color:data.benchmark.color,dashed:true}];
+ const used=Math.min(100,100*lab.spent/Math.max(lab.config.budget.monthly_limit_usd,.01));
+ return <div className="mx-auto max-w-6xl space-y-7">
+ <header className="flex flex-wrap items-end justify-between gap-3"><div><p className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-accent"><FlaskConical size={15}/> Benji Lab / Arena</p><h1 className="text-3xl font-bold tracking-tight sm:text-4xl">¿Puede la IA ganarle al mercado?</h1><p className="mt-2 max-w-xl text-sm leading-relaxed text-muted sm:text-base">Un experimento real con dinero virtual, decisiones de IA y un rival: el S&P 500.</p></div><span className="inline-flex items-center gap-2 rounded-full border border-pos/25 bg-pos/10 px-3 py-2 text-sm font-medium text-pos"><span className="h-2 w-2 rounded-full bg-pos"/>{lab.killed?"Paper · pausado":"Paper · configurado"}</span></header>
+ <section className="overflow-hidden rounded-3xl border border-border bg-panel">
+ <div className="bg-gradient-to-br from-accent/15 via-transparent to-pos/5 p-5 sm:p-7"><div className="flex flex-wrap justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-wider text-muted">La competencia</p><h2 className="mt-1 text-xl font-semibold">Astra vs. S&P 500</h2></div><span className="self-start rounded-full border border-border-strong px-3 py-1.5 text-xs text-muted">{lab.experiment.start_date?fmtDate(lab.experiment.start_date):"Sin fecha de inicio"}</span></div>
+ <div className="mt-6 grid grid-cols-2 gap-3 sm:gap-5">
+ <div className="min-w-0 rounded-2xl border border-accent/25 bg-bg/65 p-3 sm:p-5"><div className="flex items-center gap-2 text-sm font-semibold"><Brain size={20} className="shrink-0 text-accent"/>Astra</div><div className="mt-4 tabular text-xl font-bold tracking-tight sm:text-3xl">{fmtUsd(ai?.value??initial)}</div><p className="mt-2 text-xs text-muted">{ai?.value==null?"Capital inicial":`Retorno ${fmtPct(ai.cumulativeReturn)}`}</p></div>
+ <div className="min-w-0 rounded-2xl border border-border bg-bg/65 p-3 sm:p-5"><div className="flex items-center gap-2 text-sm font-semibold"><ChartNoAxesCombined size={20} className="shrink-0 text-muted"/>S&P 500</div><div className="mt-4 tabular text-xl font-bold tracking-tight sm:text-3xl">{fmtUsd(ai?.value!=null&&ai.benchmarkSameWindow!=null?initial*(1+ai.benchmarkSameWindow):initial)}</div><p className="mt-2 text-xs text-muted">{ai?.benchmarkSameWindow==null?"Capital inicial":`Retorno ${fmtPct(ai.benchmarkSameWindow)}`}</p></div>
+ </div>
+ <div className="mt-4 flex flex-wrap justify-between gap-2 text-sm"><span className="text-muted">Ventaja sobre el índice</span><strong>{ai?.excessReturn==null?"Aún sin rendimiento oficial":fmtPct(ai.excessReturn)}</strong></div></div>
+ {hasHistory?<div className="p-3 sm:p-6"><CompetitionChart points={data.points} series={series}/></div>:<div className="flex items-center gap-3 border-t border-border p-5 text-sm text-muted"><Clock3 size={23} className="shrink-0 text-accent"/><div><p className="font-medium text-fg">{started?"Esperando el primer cierre":"La próxima rueda marca el inicio"}</p><p className="mt-1">El gráfico de rendimiento aparecerá con datos reales. Los ensayos no cuentan en la competencia.</p></div></div>}
+ </section>
+ <section className="space-y-3"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-xl font-semibold">Dentro de la mente de Astra</h2><p className="mt-1 text-sm text-muted">Tesis y decisiones del agente, con datos reales.</p></div><Link className={linkStyle} href="/intelligence">Explorar análisis <ArrowUpRight size={16}/></Link></div>
+ {latest?<div className="rounded-3xl border border-border bg-panel p-5 sm:p-6"><div className="flex flex-wrap items-center gap-2"><span className="flex items-center gap-2 text-sm font-semibold"><Sparkles size={18} className="text-accent"/>Último análisis</span><span className="rounded-full bg-accent/10 px-3 py-1 text-xs font-medium text-accent">{latest.dry_run?"Ensayo · no ejecutado":"Análisis de la competencia"}</span></div><p className="mt-4 text-[15px] leading-relaxed text-fg">{latest.market_summary??latest.rationale??"Análisis registrado sin resumen de mercado."}</p><div className="mt-4 grid grid-cols-3 gap-2 text-center">{[[String(lab.decisions.length),"Decisiones"],[String(latest.tool_count),"Consultas"],[fmtUsd(latest.cost_usd),"Costo IA"]].map(([value,label])=><div key={label} className="rounded-xl bg-panel-2 p-3"><div className="tabular text-lg font-bold">{value}</div><div className="text-xs text-muted">{label}</div></div>)}</div>
+ <div className="mt-5 grid gap-3 lg:grid-cols-2">{lab.decisions.map(d=><details key={d.id} className="group rounded-2xl border border-border bg-bg/40 p-4"><summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3"><div><div className="text-lg font-bold">{d.symbol}</div><div className="text-sm text-muted">{labels[d.action]??d.action} · {fmtPct(d.target_weight,0,false)} objetivo</div></div><span className="rounded-full bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent">Ver tesis +</span></summary><p className="mt-3 text-sm leading-relaxed text-muted">{d.thesis}</p><p className="mt-3 text-xs text-muted">{latest.dry_run?"Propuesta de ensayo, sin orden":d.approved?"Aprobada por riesgo":"No aprobada"}</p></details>)}</div>
+ {lab.decisions.length===0&&<p className="mt-4 text-sm text-muted">{latest.rationale??"El agente no propuso operaciones."}</p>}</div>:<div className="rounded-2xl border border-border p-5 text-sm text-muted">Todavía no hay un análisis válido registrado.</div>}</section>
+ <section className="grid gap-4 lg:grid-cols-2"><div className="rounded-3xl border border-border bg-panel p-5"><h2 className="flex items-center gap-2 text-lg font-semibold"><Database size={20} className="text-accent"/>Datos del laboratorio</h2><div className="mt-5 grid grid-cols-2 gap-3">{[[n(lab.counts.members),"Acciones"],[n(lab.counts.bars),"Precios históricos"],[n(lab.counts.fundamentals),"Fundamentales"],[n(lab.counts.news),"Noticias"]].map(([value,label])=><div key={label} className="rounded-xl bg-panel-2 p-4"><div className="tabular text-2xl font-bold">{value}</div><p className="mt-1 text-xs text-muted">{label}</p></div>)}</div><div className="mt-4 flex flex-wrap gap-2">{Object.entries(lab.sources).map(([name,on])=><span key={name} className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs text-muted">{on?<CheckCircle2 size={14} className="text-pos"/>:<Circle size={14}/>} {name}</span>)}</div></div>
+ <div className="rounded-3xl border border-border bg-panel p-5"><h2 className="flex items-center gap-2 text-lg font-semibold"><ShieldCheck size={20} className="text-pos"/>Control del experimento</h2><div className="mt-5 flex items-baseline justify-between"><strong className="tabular text-2xl">{fmtUsd(lab.spent)}</strong><span className="text-sm text-muted">de {fmtUsd(lab.config.budget.monthly_limit_usd)} / mes</span></div><div className="mt-3 h-2 overflow-hidden rounded-full bg-panel-2"><div className="h-full rounded-full bg-accent" style={{width:`${used}%`}}/></div><div className="mt-5 space-y-3 text-sm"><div className="flex justify-between"><span className="text-muted">Órdenes registradas (paper)</span><strong>{n(lab.counts.orders)}</strong></div><div className="flex justify-between"><span className="text-muted">Límite por acción / sector</span><strong>{fmtPct(lab.config.risk.max_position_weight,0,false)} / {fmtPct(lab.config.risk.max_sector_weight,0,false)}</strong></div><div className="flex justify-between"><span className="text-muted">Errores registrados (24h)</span><strong className={lab.errors?"text-warn":"text-pos"}>{lab.errors}</strong></div></div><Link className={linkStyle+" mt-5 w-full"} href="/settings">Gestionar controles <ArrowUpRight size={16}/></Link></div></section>
+ <section className="rounded-3xl border border-border bg-panel p-5"><h2 className="flex items-center gap-2 text-lg font-semibold"><Activity size={20} className="text-accent"/>Actividad automática</h2><p className="mt-1 text-sm text-muted">Resultados reales registrados por las rutinas, no estimaciones.</p><div className="mt-4 divide-y divide-border">{lab.jobs.length?lab.jobs.map(j=><div className="flex items-center justify-between gap-3 py-3 text-sm" key={j.job}><span className="font-medium">{({prepare:"Actualizar datos",analyze:"Analizar mercado",execute:"Ejecutar paper",close:"Cerrar y conciliar",monthly:"Informe mensual"} as Record<string,string>)[j.job]??j.job}</span><span className={j.status==="succeeded"?"text-pos":j.status==="failed"?"text-neg":"text-muted"}>{j.status}</span></div>):<p className="py-3 text-sm text-muted">Sin ejecuciones automáticas registradas aún. El ensayo previo aparece arriba.</p>}</div><Link className={linkStyle+" mt-4"} href="/experiment">Ver metodología <ArrowUpRight size={16}/></Link></section>
+ <p className="pb-2 text-center text-xs leading-relaxed text-muted">Experimento de investigación. Sin dinero real. El rendimiento pasado no garantiza resultados futuros.</p>
+ </div>;
 }
