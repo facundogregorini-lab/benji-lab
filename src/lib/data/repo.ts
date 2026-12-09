@@ -1,5 +1,6 @@
 import "server-only";
 import { sql } from "@/lib/db";
+import { flags } from "@/lib/env";
 import { experimentConfigSchema, type ExperimentConfig } from "@/lib/experiment/config";
 import type { LedgerEntry } from "@/lib/portfolio/ledger";
 
@@ -115,7 +116,7 @@ export async function getBars(symbols: string[], from: string, to: string, adjus
   if (!symbols.length) return [];
   return sql()<BarRow[]>`
     select symbol, date, open, high, low, close, volume from price_bars
-    where symbol = any(${symbols}) and adjustment = ${adjustment} and date between ${from} and ${to}
+    where symbol = any(${symbols}) and adjustment = ${adjustment} and date between ${from} and ${to} and is_mock = ${!flags.hasAlpaca() && flags.mocksAllowed()}
     order by symbol, date`;
 }
 
@@ -124,13 +125,13 @@ export async function getCloses(symbols: string[], asOf: string, adjustment: "ra
   if (!symbols.length) return new Map();
   const rows = await sql()<{ symbol: string; close: number; date: string }[]>`
     select distinct on (symbol) symbol, close, date from price_bars
-    where symbol = any(${symbols}) and adjustment = ${adjustment} and date <= ${asOf}
+    where symbol = any(${symbols}) and adjustment = ${adjustment} and date <= ${asOf} and is_mock = ${!flags.hasAlpaca() && flags.mocksAllowed()}
     order by symbol, date desc`;
   return new Map(rows.map((r) => [r.symbol, { close: r.close, date: r.date }]));
 }
 
 export async function lastBarDate(adjustment: "raw" | "all" = "raw"): Promise<string | null> {
-  const r = await sql()<{ d: string | null }[]>`select max(date) as d from price_bars where adjustment = ${adjustment}`;
+  const r = await sql()<{ d: string | null }[]>`select max(date) as d from price_bars where adjustment = ${adjustment} and is_mock = ${!flags.hasAlpaca() && flags.mocksAllowed()}`;
   return r[0]?.d ?? null;
 }
 
