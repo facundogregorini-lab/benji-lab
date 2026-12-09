@@ -4,9 +4,10 @@ import { getConfig, getCurrentExperiment, getParticipants } from "@/lib/data/rep
 import { ActionForm } from "@/components/action-form";
 import { Badge, Card, CardBody, CardHeader, Input, Label, PageHeader, Select } from "@/components/ui";
 import { colorFor } from "@/lib/dashboard/competition";
+import type { AgentProfile, ExperimentConfig } from "@/lib/experiment/config";
 import { nyDate } from "@/lib/calendar/time";
 import {
-  addParticipantAction,
+  saveAgentProfileAction,
   cancelOpenOrdersAction,
   createExperimentAction,
   dryRunAnalysisAction,
@@ -41,6 +42,22 @@ function Check({ label, hint, ...p }: { label: string; hint?: string } & React.C
   );
 }
 
+function ProfileFields({config,profile}:{config:ExperimentConfig;profile?:AgentProfile}){
+ const risk=profile?.risk??config.risk;
+ return <div className="space-y-3">
+ {profile&&<input type="hidden" name="profile_id" value={profile.id}/>}
+ <div className="grid gap-3 sm:grid-cols-2">
+ <Field label="Nombre del agente"><Input name="name" required minLength={2} maxLength={60} defaultValue={profile?.name??""} placeholder="Valor y calidad"/></Field>
+ <Field label="Modelo"><Input name="model" required defaultValue={profile?.model??config.model} maxLength={120}/></Field></div>
+ <Field label="Mandato de inversión" hint="Objetivo, criterios de selección, horizonte y condiciones para comprar o vender. No incluyas credenciales."><textarea name="mandate" required minLength={10} maxLength={6000} rows={5} defaultValue={profile?.mandate??""} className="w-full rounded-xl border border-border bg-bg px-3 py-2 text-base" placeholder="Definí las reglas de esta estrategia..."/></Field>
+ <div className="grid grid-cols-2 gap-3">
+ <Field label="Máx. por activo (%)"><Input name="max_position_weight" type="number" required min={1} max={100} step={.5} defaultValue={risk.max_position_weight*100}/></Field>
+ <Field label="Máx. por sector (%)"><Input name="max_sector_weight" type="number" required min={5} max={100} step={.5} defaultValue={risk.max_sector_weight*100}/></Field>
+ <Field label="Máx. posiciones"><Input name="max_positions" required type="number" min={1} max={100} defaultValue={risk.max_positions}/></Field>
+ <Field label="Análisis"><Select name="analysis_frequency" defaultValue={profile?.analysis_frequency??config.analysis_frequency}><option value="daily">Diario</option><option value="weekly_only">Semanal</option></Select></Field>
+ <Field label="Rebalanceo"><Select name="rebalance_frequency" defaultValue={profile?.rebalance_frequency??config.rebalance_frequency}><option value="weekly">Semanal</option><option value="biweekly">Quincenal</option><option value="monthly">Mensual</option></Select></Field>
+ </div></div>;
+}
 export default async function SettingsPage() {
   await requireAdmin();
   const exp = await getCurrentExperiment();
@@ -78,35 +95,13 @@ export default async function SettingsPage() {
       />
 
       <div className="grid gap-6 xl:grid-cols-2">
-        <Card id="participantes">
-          <CardHeader title="Participantes" description="Cada uno arranca con USD 10.000 y las mismas reglas de riesgo. El S&P 500 es la referencia." />
+        <Card id="participantes" className="xl:col-span-2">
+          <CardHeader title="Agentes de inversión" description="El agente define el mandato y las reglas; el modelo es el motor de IA. Las nuevas estrategias se guardan en borrador hasta validar su ejecución independiente."/>
           <CardBody className="space-y-4">
-            <ul className="space-y-1.5 text-[13px]">
-              {competitors.map((p) => (
-                <li key={p.id} className="flex items-center gap-2">
-                  <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: colorFor(p.color_slot) }} />
-                  <span className="font-medium">{p.display_name}</span>
-                  <span className="text-muted">{p.kind === "human" ? "manual" : p.model}</span>
-                  {p.start_date && <span className="text-[11px] text-muted">desde {p.start_date}</span>}
-                </li>
-              ))}
-            </ul>
-            <ActionForm action={addParticipantAction} submit="Agregar">
-              <div className="grid gap-3 sm:grid-cols-3">
-                <Field label="Tipo">
-                  <Select name="kind" defaultValue="ai_agent">
-                    <option value="ai_agent">Modelo de IA (OpenAI)</option>
-                    {!human && <option value="human">Mi portfolio (manual)</option>}
-                  </Select>
-                </Field>
-                <Field label="ID exacto del modelo" hint="Se verifica contra la API">
-                  <Input name="model" placeholder="gpt-6.2-sol" />
-                </Field>
-                <Field label="Nombre visible (opcional)">
-                  <Input name="display_name" placeholder="GPT-6.2 Sol" />
-                </Field>
-              </div>
-            </ActionForm>
+            {competitors.map(p=><div key={p.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border p-4"><div className="flex items-center gap-3"><span className="h-3 w-3 rounded-full" style={{background:colorFor(p.color_slot)}}/><div><p className="font-semibold">{p.slug==="ai-main"?"Estrategia fundamental":p.display_name}</p><p className="mt-1 text-sm text-muted">{p.slug==="ai-main"?c.model:p.model??"Manual"} · {p.start_date??"Sin fecha"}</p></div></div><Badge tone={p.active?"pos":"muted"}>{p.active?"Activo":"Inactivo"}</Badge></div>)}
+            {c.agent_profiles.map(profile=><details key={profile.id} className="rounded-xl border border-border p-4"><summary className="cursor-pointer"><span className="font-semibold">{profile.name}</span><span className="ml-2 text-sm text-muted">· {profile.model} · Borrador</span></summary><div className="mt-4"><ActionForm action={saveAgentProfileAction} submit="Guardar cambios"><ProfileFields config={c} profile={profile}/></ActionForm></div></details>)}
+            <details className="rounded-xl border border-border p-4"><summary className="cursor-pointer font-semibold">+ Nueva estrategia</summary><div className="mt-4"><ActionForm action={saveAgentProfileAction} submit="Guardar borrador" variant="primary"><ProfileFields config={c}/></ActionForm></div></details>
+            <p className="text-sm text-muted">La estrategia activa conserva su cartera e historial. Los borradores no se analizan, no aparecen como rendimiento y no consumen presupuesto de IA. Para activar otras estrategias hace falta aislar su ejecución y validar tarifas del modelo.</p>
           </CardBody>
         </Card>
 
