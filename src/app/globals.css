@@ -9,13 +9,13 @@
   --border: #23252a;
   --border-strong: #2e3036;
   --fg: #e8e9ec;
-  --muted: #8b8f98;
-  --subtle: #5d616b;
-  --accent: #7c8cff;
+  --muted: #a4aab4;
+  --subtle: #8b929e;
+  --accent: #91a9d8;
   --pos: #3fb98a;
   --neg: #f0646c;
   --warn: #e0b34f;
-  --ai: #7c8cff;
+  --ai: #91a9d8;
   --bench: #9aa0ab;
 }
 
