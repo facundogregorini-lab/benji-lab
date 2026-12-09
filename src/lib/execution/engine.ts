@@ -6,6 +6,7 @@ import { getConfig, getCurrentExperiment, getLedger, getParticipants, getLatestU
 import { replayLedger } from "@/lib/portfolio/ledger";
 import { getBroker, BrokerRejection, type BrokerAdapter, type BrokerOrder } from "@/lib/brokers";
 import { sleep } from "@/lib/http";
+import { executionRisk,hasDelegation } from "@/lib/experiment/risk-policy";
 import { configForAgent,eligibleAgents } from "@/lib/experiment/agent-routing";
 import { withParticipantAccount } from "@/lib/experiment/agent-accounts";
 import { getAccount,listOrders } from "@/lib/integrations/alpaca/trading";
@@ -36,6 +37,9 @@ interface OrderRow {
   status: string;
   reference_price: number | null;
   created_at: string;
+  effective_risk?:unknown;
+  original_risk?:unknown;
+  origin?:string;
 }
 
 const TERMINAL = new Set(["filled", "canceled", "expired", "rejected", "failed"]);
@@ -205,7 +209,7 @@ async function executeFor(broker: BrokerAdapter, experimentId: string, participa
   if (unresolved.length) return { submitted: 0, skipped: "Órdenes anteriores todavía sin conciliar" };
   // Órdenes de la IA: sólo las de decisiones de hoy. Manuales: las creadas hoy (hora NY).
   const pending = await sql()<OrderRow[]>`
-    select o.* from orders o left join decisions d on d.id = o.decision_id left join agent_runs ar on ar.id = d.run_id
+    select o.*,ar.agent_config->'effective_risk' as effective_risk,sv.config->'risk' as original_risk from orders o left join decisions d on d.id = o.decision_id left join agent_runs ar on ar.id = d.run_id left join settings_versions sv on sv.experiment_id=ar.experiment_id and sv.version=ar.settings_version
     where o.participant_id = ${participantId} and o.broker = ${broker.id} and o.status = 'pending' and not o.is_mock
       and ((o.origin = 'agent' and d.trading_date = ${tradingDate} and ar.status='succeeded' and ar.output_valid is true and not ar.dry_run and not ar.is_mock)
         or (o.origin = 'manual' and (o.created_at at time zone 'America/New_York')::date = ${tradingDate}))
@@ -271,7 +275,14 @@ async function executeFor(broker: BrokerAdapter, experimentId: string, participa
     const amount = o.notional ?? (o.qty ?? 0) * price * 1.02;
     const fee = amount * config.simulated_commission_bps / 1e4;
     const sector = sectors.get(o.symbol) ?? "Unknown";
-    const reason = executionBuyCheck({ holdings, symbol: o.symbol, sector, cash: available, amount, fee, limits: config.risk });
+    let limits=config.risk;
+    try {
+      if(o.origin==="agent") {
+        if(!o.effective_risk && (!o.original_risk || hasDelegation(o.original_risk as typeof config.risk))) throw Error("Missing authorized policy");
+        limits=executionRisk(config.risk,o.effective_risk??o.original_risk);
+      }
+    } catch { await event(o.id,"deferred",{reason:"INVALID_RISK_POLICY"}); continue; }
+    const reason = executionBuyCheck({ holdings, symbol: o.symbol, sector, cash: available, amount, fee, limits });
     if (reason) {
       await event(o.id, "deferred", { reason, mark: price, mark_at: quotes[o.symbol].t });
       continue;
