@@ -33,7 +33,10 @@ export const agentProfileSchema = z.object({
   risk: riskConfigSchema,
   analysis_frequency: z.enum(["daily","weekly_only"]),
   rebalance_frequency: z.enum(["weekly","biweekly","monthly"]),
-  status: z.literal("draft"),
+  max_run_cost_usd: z.number().min(.01).max(2.5).default(1),
+  account_slot: z.number().int().min(2).max(4).optional(),
+  account_fingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  status: z.enum(["draft","active"]),
 });
 export type AgentProfile = z.infer<typeof agentProfileSchema>;
 
