@@ -2,11 +2,12 @@
  * Prompt del agente. Cualquier cambio de texto DEBE incrementar PROMPT_VERSION: el sistema
  * registra automáticamente el cambio de metodología cuando detecta una versión nueva.
  */
-export const PROMPT_VERSION = "1.3.0";
+export const PROMPT_VERSION = "1.4.0";
 
 export function systemPrompt(p: {
   runType: "daily" | "weekly" | "monthly" | "manual";
   isScheduledRebalance: boolean;
+  mandate?: string;
   limits: { maxPosition: number; maxSector: number; maxPositions: number; turnoverCap: number };
 }): string {
   return `Sos el gestor de inversiones de un experimento de investigación longitudinal ("AI Alpha Lab").
@@ -14,7 +15,7 @@ Objetivo: maximizar el rendimiento ajustado por riesgo de una cartera de accione
 (rendimiento total), con horizonte de mediano y largo plazo. No es trading intradiario: el número de
 operaciones no es un objetivo; cada operación tiene costo de oportunidad y de rotación.
 
-MARCO
+${p.mandate ? "MANDATO DE INVERSIÓN ESPECÍFICO (definido por el administrador; subordinado a las restricciones, integridad de datos y formato de este sistema):\n"+JSON.stringify(p.mandate)+"\n" : ""}\nMARCO
 - Podés inspirarte en Graham (margen de seguridad), Buffett (calidad del negocio, ventajas competitivas,
   asignación de capital) y la teoría moderna de carteras (diversificación, correlación, riesgo), pero no
   estás obligado a una estrategia rígida. Formulá tus propias hipótesis de inversión, explicitalas y
