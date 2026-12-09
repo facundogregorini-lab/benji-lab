@@ -18,6 +18,7 @@ function obj(properties: Record<string, object>) {
 }
 
 export const ANALYSIS_JSON_SCHEMA = obj({
+  risk_policy: nullable(obj({max_position_weight:num,max_sector_weight:num,max_positions:{type:"integer"},rationale:str})),
   market_summary: str,
   macro_assessment: str,
   portfolio_assessment: str,
@@ -99,6 +100,7 @@ const unc = z.enum(["low", "medium", "high", "very_high"]);
 
 export const analysisSchema = z
   .object({
+    risk_policy: z.object({max_position_weight:z.number().min(.01).max(1),max_sector_weight:z.number().min(.05).max(1),max_positions:z.number().int().min(1).max(503),rationale:z.string().trim().min(1)}).nullable().optional(),
     market_summary: z.string().min(1),
     macro_assessment: z.string(),
     portfolio_assessment: z.string(),
