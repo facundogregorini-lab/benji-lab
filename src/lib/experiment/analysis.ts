@@ -6,7 +6,7 @@ import { getConfig, getCurrentExperiment, getLatestUniverse, getParticipants, ai
 import { buildScreen, compactScreenRow, decisionHistory, marketContext, portfolioContext } from "@/lib/intelligence/context";
 import { selectCandidates } from "@/lib/intelligence/screen";
 import { PROMPT_VERSION, systemPrompt } from "@/lib/agent/prompt";
-import { runAgent, verifyModel } from "@/lib/agent/runner";
+import { runInvestmentAgent, verifyModel } from "@/lib/agent/runner";
 import { mockAnalysis } from "@/lib/agent/mock";
 import type { Analysis } from "@/lib/agent/schema";
 import type { Pricing, Usage } from "@/lib/agent/pricing";
@@ -139,6 +139,7 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
     max_run_cost_usd: config.budget.max_run_cost_usd,
     is_scheduled_rebalance: opts.isScheduledRebalance,
     mock_agent: useMockAgent,
+    committee_enabled: weekly && !useMockAgent && env().AI_COMMITTEE_ENABLED === "true",
   };
 
   // Registro idempotente del análisis (índice único por participante/tipo/día).
@@ -233,7 +234,7 @@ async function analyze(
   } else {
     const check = await verifyModel(config.model);
     if (!check.ok) throw new Error(`Modelo '${config.model}' no disponible en la cuenta de OpenAI: ${check.error}`);
-    const r = await runAgent({
+    const r = await runInvestmentAgent({
       model: config.model,
       instructions: systemPrompt({ runType: opts.runType, isScheduledRebalance: opts.isScheduledRebalance, limits }),
       input: `Datos disponibles (JSON). Fecha de corte: ${opts.cutoffDate}.\n${inputJson}`,
@@ -244,6 +245,7 @@ async function analyze(
       remainingMonthlyBudgetUsd: f.remaining,
       pricing: pricingFor(config.model),
       cacheKey: `aal-${ai.id}`,
+      committeeReview: (opts.runType === "weekly" || opts.runType === "manual") && env().AI_COMMITTEE_ENABLED === "true",
       toolContext: { cutoffDate: opts.cutoffDate, cutoffTs: snapshot.data_cutoff.news_until, participantId: ai.id, screen, names, fundamentals, prices, portfolio: portfolioPublic },
       onUsage: async (responseId, model, u, c) => {
         await sql()`insert into ai_usage (run_id, participant_id, model, response_id, input_tokens, cached_tokens, cache_write_tokens, output_tokens, reasoning_tokens, cost_usd, pricing)
