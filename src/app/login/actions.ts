@@ -1,26 +1,35 @@
 "use server";
-
 import { redirect } from "next/navigation";
-import { headers } from "next/headers";
-import { supabaseServer } from "@/lib/auth/server";
-import { adminEmails, env, flags } from "@/lib/env";
+import { neonAuth } from "@/lib/auth/server";
+import { adminEmails, flags } from "@/lib/env";
 
-/** Login por enlace mágico (Supabase Auth). Sólo se envía a correos de ADMIN_EMAILS. */
-export async function sendMagicLink(formData: FormData) {
-  if (!flags.hasSupabaseAuth()) redirect("/login?error=config");
-  const email = String(formData.get("email") ?? "").trim().toLowerCase();
-  // Misma respuesta para correos permitidos y no permitidos (no revela la allowlist).
-  if (email && adminEmails().includes(email)) {
-    const h = await headers();
-    const origin = env().APP_URL ?? `${h.get("x-forwarded-proto") ?? "https"}://${h.get("host")}`;
-    const supabase = await supabaseServer();
-    await supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: `${origin}/auth/callback`, shouldCreateUser: true } });
+const normalize = (v: FormDataEntryValue | null) => String(v ?? "").trim().toLowerCase();
+
+export async function sendOtp(formData: FormData) {
+  if (!flags.hasNeonAuth()) redirect("/login?error=config");
+  const email = normalize(formData.get("email"));
+  // Do not disclose the allowlist. Only the authorized addresses receive a code.
+  if (adminEmails().includes(email)) {
+    try { await neonAuth().emailOtp.sendVerificationOtp({ email, type: "sign-in" }); } catch { /* generic response */ }
   }
   redirect("/login?sent=1");
 }
 
+export async function verifyOtp(formData: FormData) {
+  if (!flags.hasNeonAuth()) redirect("/login?error=config");
+  const email = normalize(formData.get("email"));
+  const otp = String(formData.get("otp") ?? "").trim();
+  if (!adminEmails().includes(email) || !/^\d{6}$/.test(otp)) redirect("/login?sent=1&error=otp");
+  let success = false;
+  try {
+    const { data, error } = await neonAuth().signIn.emailOtp({ email, otp });
+    success = !error && Boolean(data);
+  } catch { /* fail closed */ }
+  if (!success) redirect("/login?sent=1&error=otp");
+  redirect("/");
+}
+
 export async function signOut() {
-  const supabase = await supabaseServer();
-  await supabase.auth.signOut();
+  if (flags.hasNeonAuth()) await neonAuth().signOut();
   redirect("/login");
 }
