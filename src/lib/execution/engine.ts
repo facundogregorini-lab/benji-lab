@@ -185,9 +185,9 @@ async function executeFor(broker: BrokerAdapter, experimentId: string, participa
   if (unresolved.length) return { submitted: 0, skipped: "Órdenes anteriores todavía sin conciliar" };
   // Órdenes de la IA: sólo las de decisiones de hoy. Manuales: las creadas hoy (hora NY).
   const pending = await sql()<OrderRow[]>`
-    select o.* from orders o left join decisions d on d.id = o.decision_id
+    select o.* from orders o left join decisions d on d.id = o.decision_id left join agent_runs ar on ar.id = d.run_id
     where o.participant_id = ${participantId} and o.broker = ${broker.id} and o.status = 'pending' and not o.is_mock
-      and ((o.origin = 'agent' and d.trading_date = ${tradingDate})
+      and ((o.origin = 'agent' and d.trading_date = ${tradingDate} and ar.status='succeeded' and ar.output_valid is true and not ar.dry_run and not ar.is_mock)
         or (o.origin = 'manual' and (o.created_at at time zone 'America/New_York')::date = ${tradingDate}))
     order by case when o.side = 'sell' then 0 else 1 end, o.created_at`;
   if (!pending.length) return { submitted: 0 };
