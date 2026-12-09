@@ -105,7 +105,8 @@ export async function getNews(params: { symbols?: string[]; start?: string; end?
   return out;
 }
 
+const dailyDateFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" });
 export function barDate(b: Bar): string {
   // Las barras diarias de Alpaca tienen timestamp a medianoche (hora de NY expresada en UTC).
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date(b.t));
+  return dailyDateFormat.format(new Date(b.t));
 }
