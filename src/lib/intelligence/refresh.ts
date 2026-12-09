@@ -58,7 +58,8 @@ async function upsertBars(rows: BarInsert[]) {
     const chunk = rows.slice(i, i + 2000);
     await sql()`insert into price_bars ${sql()(chunk, "symbol", "date", "adjustment", "open", "high", "low", "close", "volume", "vwap", "feed", "source", "is_mock")}
       on conflict (symbol, date, adjustment) do update set open = excluded.open, high = excluded.high, low = excluded.low,
-        close = excluded.close, volume = excluded.volume, vwap = excluded.vwap, feed = excluded.feed, fetched_at = now()`;
+        close = excluded.close, volume = excluded.volume, vwap = excluded.vwap, feed = excluded.feed, source = excluded.source, is_mock = excluded.is_mock, fetched_at = now()
+      where not excluded.is_mock or price_bars.is_mock`;
   }
   return rows.length;
 }
