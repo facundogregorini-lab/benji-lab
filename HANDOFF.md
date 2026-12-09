@@ -133,3 +133,10 @@ Branch: `chatgpt/v1.1-v1.3`, derived from Claude commit `02387a79bd44b607a82011a
 4. Revalidate partial fills, terminal status recovery, concurrent jobs/total budget, corporate actions and execution risk under real paper API responses. Current guard uses Alpaca IEX last trades; prices are not guaranteed fill prices, and it may defer illiquid securities. Do not equate the conservative application estimate with an absolute billing cap.
 5. Only after all release gates pass, deploy to production and explicitly start paper experiment. No live trading. V2 Family Lab and V3 Quant Lab are unchanged.
 
+
+
+## Neon migration and private dashboard candidate
+- New isolated Neon project `benji-lab` (Free, AWS us-east-1, Postgres 18), all four original migrations applied to `migration-validation` and `main`. Verified 29 public tables with RLS, eight non-internal triggers, no experiments or orders. Supabase-specific policies were skipped; access remains server-only, not via Data API.
+- Managed Neon Auth: server SDK pinned at 0.8.2, OTP login, verified email plus ADMIN_EMAILS and app_admins checks; public signup disabled. The initial owner was provisioned explicitly. Legacy Supabase callback redirects to login. Cookie signing secret configured in Vercel only. Database owner connection must never reach the browser.
+- Preview candidate deliberately disables Vercel cron schedules (preserved in vercel.cron.example.json), keeps KILL_SWITCH=true and ALLOW_MOCKS=false. No paper execution or live trading. Verify OTP delivery, unauthorized access, signout and session persistence before considering a release. Shared SMTP is for initial testing; dedicated mail delivery is a production release gate.
+- Vercel preview and production were initially linked to the same empty Neon database; separate preview data before running real experiments. Never run mock seeds against the primary DB.
