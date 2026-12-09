@@ -71,6 +71,8 @@ export async function runJob(job: JobName, ctx: JobContext) {
         await ensureExperiment();
         const universe = await refreshUniverse();
         const prices = await refreshPrices(cutoff);
+        const coverage=await sql()< {n:number}[]>`select count(distinct symbol)::int as n from price_bars where date=${cutoff} and adjustment='all' and not is_mock`;
+        if (flags.hasAlpaca() && coverage[0].n < universe.count) throw new Error("Cobertura insuficiente de precios para el análisis");
         const ids = flags.hasSec() ? await refreshIdentifiers() : { skipped: "sin SEC_USER_AGENT" };
         const macro = await refreshMacro();
         // Prioridad de fundamentales y noticias: tenencias + candidatos.
@@ -96,7 +98,9 @@ export async function runJob(job: JobName, ctx: JobContext) {
         const { config } = await getConfig(exp.id);
         const rebalance = isRebalanceDay(days, ctx.today, config.rebalance_frequency, exp.start_date);
         if (!rebalance && config.analysis_frequency === "weekly_only") return { skipped: "Sólo análisis semanal configurado" };
-        return runAnalysis({ runType: rebalance ? "weekly" : "daily", tradingDate: ctx.today, cutoffDate: cutoff, isScheduledRebalance: rebalance });
+        const r=await runAnalysis({ runType: rebalance ? "weekly" : "daily", tradingDate: ctx.today, cutoffDate: cutoff, isScheduledRebalance: rebalance });
+        if (Object.values(r).some(v => v && typeof v === "object" && ("error" in v || ("ok" in v && v.ok === false)))) throw new Error("El análisis no terminó correctamente; revisar auditoría del agente");
+        return r;
       });
     }
 
