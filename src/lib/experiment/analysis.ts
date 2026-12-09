@@ -13,7 +13,7 @@ import type { Pricing, Usage } from "@/lib/agent/pricing";
 import { evaluateProposals, type Proposal } from "@/lib/risk/engine";
 import { monthOf } from "@/lib/calendar/time";
 import { getBroker } from "@/lib/brokers";
-import { sourcesInUse } from "@/lib/intelligence/sources";
+import { sourcesInUse, priceSource } from "@/lib/intelligence/sources";
 import { replayLedger } from "@/lib/portfolio/ledger";
 import type { ExperimentConfig } from "./config";
 
@@ -112,8 +112,8 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
 
   const useMockAgent = !flags.hasOpenAI();
   if (useMockAgent && !flags.mocksAllowed()) throw new Error("Falta OPENAI_API_KEY (y ALLOW_MOCKS no está habilitado)");
-  const dryRun = opts.forceDryRun || config.execution_mode === "dry_run" || exp.status !== "active";
-  const isMock = useMockAgent || exp.is_mock;
+  const isMock = useMockAgent || exp.is_mock || priceSource().isMock;
+  const dryRun = Boolean(opts.forceDryRun || config.execution_mode === "dry_run" || exp.status !== "active" || isMock);
 
   if (!config.agent_enabled && opts.runType !== "manual") return { skipped: "Agente suspendido en Settings" };
 
