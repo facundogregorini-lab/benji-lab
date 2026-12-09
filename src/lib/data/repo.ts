@@ -172,7 +172,7 @@ export async function aiCostForMonth(month: string): Promise<number> {
 
 export async function aiCostTotal(participantId: string, upTo?: string): Promise<number> {
   const r = await sql()<{ c: number | null }[]>`
-    select coalesce(sum(cost_usd), 0) as c from ai_usage where participant_id = ${participantId} and not is_mock
-    ${upTo ? sql()`and (occurred_at at time zone 'America/New_York')::date <= ${upTo}` : sql()``}`;
+    select coalesce(sum(u.cost_usd), 0) as c from ai_usage u join agent_runs r on r.id=u.run_id where u.participant_id = ${participantId} and not u.is_mock and not r.dry_run
+    ${upTo ? sql()`and (u.occurred_at at time zone 'America/New_York')::date <= ${upTo}` : sql()``}`;
   return Number(r[0]?.c ?? 0);
 }
