@@ -2,7 +2,7 @@ import "server-only";
 import { sql, logError } from "@/lib/db";
 import { flags } from "@/lib/env";
 import { calendarAround, tradingDayInfo } from "@/lib/calendar/market";
-import { isFirstTradingDayOfMonth, isRebalanceDay, previousTradingDay } from "@/lib/calendar/schedule";
+import { isFirstTradingDayOfMonth, previousTradingDay } from "@/lib/calendar/schedule";
 import { addDays, monthOf, nyDate, nyMinutes, parseHHMM } from "@/lib/calendar/time";
 import { getConfig, getCurrentExperiment, getLedger, getParticipants } from "@/lib/data/repo";
 import { refreshFundamentals, refreshIdentifiers, refreshMacro, refreshNews, refreshPrices, refreshUniverse } from "@/lib/intelligence/refresh";
@@ -95,10 +95,7 @@ export async function runJob(job: JobName, ctx: JobContext) {
       return withLock(job, ctx.today, ctx, async () => {
         const exp = await getCurrentExperiment();
         if (!exp || exp.status !== "active" || !exp.start_date || ctx.today < exp.start_date) return { skipped: "Experimento no activo o antes de la fecha de inicio" };
-        const { config } = await getConfig(exp.id);
-        const rebalance = isRebalanceDay(days, ctx.today, config.rebalance_frequency, exp.start_date);
-        if (!rebalance && config.analysis_frequency === "weekly_only") return { skipped: "Sólo análisis semanal configurado" };
-        const r=await runAnalysis({ runType: rebalance ? "weekly" : "daily", tradingDate: ctx.today, cutoffDate: cutoff, isScheduledRebalance: rebalance });
+        const r=await runAnalysis({ runType: "daily", tradingDate: ctx.today, cutoffDate: cutoff, isScheduledRebalance: false, deadline:ctx.deadline });
         if (Object.values(r).some(v => v && typeof v === "object" && ("error" in v || ("ok" in v && v.ok === false)))) throw new Error("El análisis no terminó correctamente; revisar auditoría del agente");
         return r;
       });
