@@ -6,6 +6,15 @@ import { z } from "zod";
  */
 export const reasoningEffort = z.enum(["low", "medium", "high", "xhigh", "max"]);
 
+export const researchConfigSchema = z.object({
+ enabled:z.boolean().default(false),
+ model:z.enum(["gpt-6.2-sol","gpt-6.2-astra"]).default("gpt-6.2-sol"),
+ reasoning_effort:reasoningEffort.default("low"),
+ max_output_tokens:z.number().int().min(1000).max(12000).default(3000),
+ max_tool_calls:z.number().int().min(1).max(30).default(8),
+ max_evidence_chars:z.number().int().min(4000).max(80000).default(32000),
+ budget_fraction:z.number().min(.05).max(.5).default(.2),
+});
 export const riskConfigSchema = z.object({
   max_position_weight: z.number().min(0.01).max(1).default(0.2),
   max_sector_weight: z.number().min(0.05).max(1).default(0.4),
@@ -42,6 +51,7 @@ export const agentProfileSchema = z.object({
 export type AgentProfile = z.infer<typeof agentProfileSchema>;
 
 export const experimentConfigSchema = z.object({
+  research: researchConfigSchema.default(researchConfigSchema.parse({})),
   agent_profiles: z.array(agentProfileSchema).max(12).default([]),
   primary_account_fingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   agent_enabled: z.boolean().default(true),
@@ -65,6 +75,7 @@ export const experimentConfigSchema = z.object({
       max_tool_calls_daily: z.number().int().min(0).max(60).default(10),
       max_tool_calls_weekly: z.number().int().min(0).max(80).default(30),
       max_output_tokens: z.number().int().min(1000).max(128000).default(12000),
+      max_input_tokens: z.number().int().min(10000).max(120000).default(120000),
       candidates_daily: z.number().int().min(0).max(100).default(12),
       candidates_weekly: z.number().int().min(0).max(150).default(35),
     })
@@ -72,6 +83,7 @@ export const experimentConfigSchema = z.object({
       max_tool_calls_daily: 10,
       max_tool_calls_weekly: 30,
       max_output_tokens: 12000,
+      max_input_tokens:120000,
       candidates_daily: 12,
       candidates_weekly: 35,
     }),
