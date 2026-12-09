@@ -1,4 +1,5 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { sql, logError } from "@/lib/db";
 import { flags } from "@/lib/env";
 import { getConfig, getCurrentExperiment, getLedger, getParticipants, getLatestUniverse } from "@/lib/data/repo";
@@ -139,8 +140,22 @@ async function waitForFills(broker: BrokerAdapter, ids: string[], commissionBps:
 }
 
 export async function executePendingOrders(tradingDate: string) {
+  if (flags.hardKillSwitch()) return { skipped: "Kill switch global activo" };
+  const token = randomUUID();
+  const lock = await sql()`insert into data_cache (key,value,source,expires_at)
+    values ('lock:paper-execution', ${sql().json({token})}, 'execution-lock', now()+interval '15 minutes')
+    on conflict (key) do update set value=excluded.value, expires_at=excluded.expires_at
+    where data_cache.expires_at < now() returning key`;
+  if (!lock.length) return { skipped: "Otra ejecución paper en curso" };
+  try { return await executePendingOrdersLocked(tradingDate); }
+  finally {
+    await sql()`update data_cache set expires_at=now() where key='lock:paper-execution' and value->>'token'=${token}`;
+  }
+}
+
+async function executePendingOrdersLocked(tradingDate: string) {
   const exp = await getCurrentExperiment();
-  if (!exp || exp.status !== "active") return { skipped: "Experimento no activo" };
+  if (!exp || exp.status !== "active" || !exp.start_date || tradingDate < exp.start_date || tradingDate !== nyDate()) return { skipped: "Experimento no activo en la sesión actual" };
   const broker = getBroker();
   if (!broker.isConfigured()) return { skipped: `Sin credenciales de ${broker.label}` };
   const { config } = await getConfig(exp.id);
@@ -155,6 +170,10 @@ export async function executePendingOrders(tradingDate: string) {
   if (!clock.isOpen) return { skipped: "Mercado cerrado" };
 
   const traders = (await getParticipants(exp.id)).filter((p) => p.kind !== "passive_benchmark" && p.active !== false);
+  if (traders.length !== 1 || traders[0].slug !== "ai-main") return { skipped: "Cuenta paper dedicada exclusivamente a Astra durante V1.3" };
+  await syncOpenOrders(config.simulated_commission_bps, broker);
+  const check = await reconcile(broker);
+  if (check.status !== "ok") return { skipped: "Conciliación del broker no válida" };
   const out: Record<string, unknown> = {};
   for (const p of traders) out[p.slug] = await executeFor(broker, exp.id, p.id, tradingDate, config);
   return out;
