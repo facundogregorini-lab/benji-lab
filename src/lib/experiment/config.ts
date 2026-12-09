@@ -37,7 +37,7 @@ export const agentProfileSchema = z.object({
   account_slot: z.number().int().min(2).max(4).optional(),
   account_fingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   status: z.enum(["draft","active"]),
-});
+}).refine(p=>p.status==="draft" ? !p.account_slot&&!p.account_fingerprint : !!p.account_slot&&!!p.account_fingerprint,"Active profiles require verified account identity; drafts cannot bind a broker");
 export type AgentProfile = z.infer<typeof agentProfileSchema>;
 
 export const experimentConfigSchema = z.object({
