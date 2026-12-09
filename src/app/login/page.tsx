@@ -15,8 +15,8 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
   return (
     <div className="flex min-h-dvh items-center justify-center px-4">
       <Card className="w-full max-w-sm p-6">
-        <h1 className="text-base font-semibold">Benji Lab</h1>
-        <p className="mt-1 text-[13px] text-muted">Acceso privado · AI Alpha Lab · Paper trading</p>
+        <h1 className="text-2xl font-semibold">Benji Lab</h1>
+        <p className="mt-1 text-[13px] text-muted">Acceso privado</p>
         {error && <p className="mt-4 rounded-md bg-neg/10 px-3 py-2 text-[13px] text-neg">{error}</p>}
         {sp.sent && <p className="mt-4 text-[13px]">Si tu correo tiene acceso, recibirás un código de seis dígitos.</p>}
         <form action={sp.sent ? verifyOtp : sendOtp} className="mt-5 space-y-3">
