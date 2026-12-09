@@ -1,4 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "crons": []
+  "crons": [],
+  "buildCommand": "node scripts/alpaca-smoke.mjs && npm run build"
 }
