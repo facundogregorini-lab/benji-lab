@@ -27,9 +27,9 @@ export function costUsd(u: Usage, p: Pricing): number {
   return (inputCost + u.output_tokens * p.output) / 1e6;
 }
 
-/** Peor caso para la próxima llamada (todo input sin caché + máximo de salida). */
+/** Cota conservadora: input sin descuento, posible escritura en caché adicional y máximo de salida. */
 export function worstCaseCallCost(estimatedInputTokens: number, maxOutputTokens: number, p: Pricing): number {
-  return (estimatedInputTokens * p.input + maxOutputTokens * p.output) / 1e6;
+  return (estimatedInputTokens * (p.input + p.cacheWrite) + maxOutputTokens * p.output) / 1e6;
 }
 
 export const addUsage = (a: Usage, b: Usage): Usage => ({
