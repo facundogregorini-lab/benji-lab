@@ -59,7 +59,7 @@ export function resetEnvCache() {
 
 export const flags = {
   mocksAllowed: () => env().ALLOW_MOCKS === "true" && env().NODE_ENV !== "production",
-  hardKillSwitch: () => env().KILL_SWITCH !== "false",
+  hardKillSwitch: () => env().KILL_SWITCH !== "false" || (process.env.VERCEL === "1" && process.env.VERCEL_ENV !== "production"),
   hasOpenAI: () => Boolean(env().OPENAI_API_KEY),
   hasAlpaca: () => Boolean(env().ALPACA_API_KEY_ID && env().ALPACA_API_SECRET_KEY),
   hasDatabase: () => Boolean(env().DATABASE_URL),
