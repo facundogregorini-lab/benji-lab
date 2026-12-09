@@ -2,7 +2,9 @@ import { requireAdmin } from "@/lib/auth/server";
 import { sql } from "@/lib/db";
 import { getCurrentExperiment, getParticipants } from "@/lib/data/repo";
 import { colorFor } from "@/lib/dashboard/competition";
-import { Badge, Button, Card, Empty, Input, Label, PageHeader, Select, Table, Td, Th } from "@/components/ui";
+import { Badge, Button, Card, Empty, Input, Label, PageHeader, Select } from "@/components/ui";
+import { DecisionDetails, type DecisionDetail } from "@/components/decision-details";
+import { ChevronDown } from "lucide-react";
 import { fmtDateTime, fmtNum, fmtUsd } from "@/lib/format";
 
 const STATUSES = ["pending", "submitted", "accepted", "partially_filled", "filled", "canceled", "expired", "rejected", "failed", "dry_run"];
@@ -28,11 +30,12 @@ export default async function TransactionsPage({ searchParams }: PageProps<"/tra
   const rows = await q<{
     id: string; created_at: string; participant_id: string; symbol: string; side: string; notional: number | null; qty: number | null;
     status: string; broker: string; origin: string; filled_qty: number; filled_avg_price: number | null; filled_at: string | null;
-    slippage_bps: number | null; reference_price: number | null; error: string | null; note: string | null; is_mock: boolean; thesis: string | null;
+    slippage_bps: number | null; reference_price: number | null; error: string | null; note: string | null; is_mock: boolean; decision: DecisionDetail | null;
   }[]>`
     select o.id, o.created_at, o.participant_id, o.symbol, o.side, o.notional, o.qty, o.status, o.broker, o.origin, o.filled_qty, o.filled_avg_price,
-      o.filled_at, o.slippage_bps, o.reference_price, o.error, o.note, o.is_mock, d.thesis
-    from orders o left join decisions d on d.id = o.decision_id
+      o.filled_at, o.slippage_bps, o.reference_price, o.error, o.note, o.is_mock,
+      case when d.id is null then null else jsonb_build_object('thesis',d.thesis,'target_weight',d.target_weight,'conviction',d.conviction,'uncertainty',d.uncertainty,'horizon',d.horizon,'intrinsic_value_low',d.intrinsic_value_low,'intrinsic_value_high',d.intrinsic_value_high,'valuation_method',d.valuation_method,'risks',d.risks,'invalidation_conditions',d.invalidation_conditions,'sources',d.sources,'opportunity_cost',(select x->>'opportunity_cost' from jsonb_array_elements(ar.output->'decisions') x where x->>'symbol'=d.symbol limit 1),'approved',(select re.approved from risk_evaluations re where re.decision_id=d.id limit 1)) end as decision
+    from orders o left join decisions d on d.id = o.decision_id left join agent_runs ar on ar.id=d.run_id
     where o.experiment_id = ${exp.id}
       ${part ? q`and o.participant_id = ${part.id}` : q``}
       ${f.symbol ? q`and o.symbol = ${f.symbol}` : q``}
@@ -46,7 +49,7 @@ export default async function TransactionsPage({ searchParams }: PageProps<"/tra
 
   return (
     <>
-      <PageHeader title="Transacciones" description="Todas las órdenes (paper y dry-run). Las ejecutadas se registran en el libro con su precio real de Alpaca paper." />
+      <PageHeader title="Órdenes" description="Operaciones y tesis de inversión registradas. Abrí una orden para ver su fundamento, valoración y riesgos." />
       <Card className="mb-5 p-4">
         <form className="grid grid-cols-2 items-end gap-3 md:grid-cols-4 xl:grid-cols-8" method="get">
           <div>
@@ -74,55 +77,30 @@ export default async function TransactionsPage({ searchParams }: PageProps<"/tra
           <Button type="submit">Filtrar</Button>
         </form>
       </Card>
-      <Card>
-        <div className="overflow-x-auto">
-          <Table>
-            <thead>
-              <tr>
-                <Th>Fecha</Th>
-                <Th>Participante</Th>
-                <Th>Activo</Th>
-                <Th>Lado</Th>
-                <Th className="text-right">Pedido</Th>
-                <Th className="text-right">Ejecutado</Th>
-                <Th className="text-right">Precio prom.</Th>
-                <Th className="text-right">Slippage</Th>
-                <Th>Estado</Th>
-                <Th>Motivo</Th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => {
-                const p = byId.get(r.participant_id);
-                return (
-                  <tr key={r.id} className="align-top">
-                    <Td className="whitespace-nowrap">{fmtDateTime(r.created_at)}</Td>
-                    <Td className="whitespace-nowrap">
-                      <span className="mr-1.5 inline-block h-2 w-2 rounded-full" style={{ background: colorFor(p?.color_slot) }} />
-                      {p?.display_name}
-                    </Td>
-                    <Td className="font-medium">{r.symbol}</Td>
-                    <Td>{r.side === "buy" ? "Compra" : "Venta"}</Td>
-                    <Td className="tabular text-right">{r.notional != null ? fmtUsd(r.notional) : `${fmtNum(r.qty, 4)} acc.`}</Td>
-                    <Td className="tabular text-right">{r.filled_qty > 0 ? fmtNum(r.filled_qty, 4) : "—"}</Td>
-                    <Td className="tabular text-right">{fmtUsd(r.filled_avg_price)}</Td>
-                    <Td className="tabular text-right">{r.slippage_bps != null ? `${fmtNum(r.slippage_bps, 1)} bps` : "—"}</Td>
-                    <Td>
-                      <Badge tone={r.status === "filled" ? "pos" : ["rejected", "failed"].includes(r.status) ? "neg" : "neutral"}>{r.status}</Badge>
-                      {r.origin === "manual" && <Badge className="ml-1">manual</Badge>}
-                      {r.is_mock && <Badge tone="warn" className="ml-1">MOCK</Badge>}
-                    </Td>
-                    <Td className="max-w-sm text-[12px] text-muted">
-                      <div className="line-clamp-2">{r.error ?? r.note ?? r.thesis}</div>
-                    </Td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </Table>
-          {rows.length === 0 && <Empty title="Sin órdenes con estos filtros" />}
-        </div>
-      </Card>
+      <div className="space-y-3">
+        {rows.map(r=>{
+          const p=byId.get(r.participant_id);
+          return <details key={r.id} className="group rounded-2xl border border-border bg-panel p-4 sm:p-5">
+            <summary className="flex cursor-pointer list-none flex-wrap items-center gap-3 [&::-webkit-details-marker]:hidden">
+              <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className="text-lg font-semibold">{r.symbol}</span><span className={r.side==="buy"?"text-sm text-pos":"text-sm text-neg"}>{r.side==="buy"?"Compra":"Venta"}</span><Badge tone={r.status==="filled"?"pos":["rejected","failed"].includes(r.status)?"neg":"neutral"}>{({pending:"Pendiente",submitted:"Enviada",accepted:"Aceptada",partially_filled:"Parcial",filled:"Ejecutada",canceled:"Cancelada",expired:"Vencida",rejected:"Rechazada",failed:"Fallida",dry_run:"Simulación"} as Record<string,string>)[r.status]??r.status}</Badge>{r.is_mock&&<Badge tone="warn">MOCK</Badge>}</div>
+              <p className="mt-1 text-xs text-muted"><span className="mr-1.5 inline-block h-2 w-2 rounded-full" style={{background:colorFor(p?.color_slot)}}/>{p?.display_name} · {fmtDateTime(r.created_at)}</p></div>
+              <div className="text-right"><p className="text-lg font-semibold tabular">{r.notional!=null?fmtUsd(Number(r.notional)):`${fmtNum(Number(r.qty),4)} acc.`}</p><span className="text-xs text-accent">{r.decision?"Ver fundamento":"Ver detalle"}</span></div>
+              <ChevronDown size={20} className="shrink-0 text-muted transition-transform group-open:rotate-180"/>
+            </summary>
+            <div className="mt-4 space-y-4">
+              <div className="grid grid-cols-2 gap-3 rounded-xl bg-bg/40 p-3 text-sm sm:grid-cols-4">
+                <div><p className="text-xs text-muted">Cantidad ejecutada</p><p>{Number(r.filled_qty)>0?fmtNum(Number(r.filled_qty),4):"—"}</p></div>
+                <div><p className="text-xs text-muted">Precio promedio</p><p>{fmtUsd(r.filled_avg_price==null?null:Number(r.filled_avg_price))}</p></div>
+                <div><p className="text-xs text-muted">Slippage</p><p>{r.slippage_bps==null?"—":fmtNum(Number(r.slippage_bps),1)+" bps"}</p></div>
+                <div><p className="text-xs text-muted">Ejecución</p><p>{r.broker}</p></div>
+              </div>
+              {r.error&&<p className="text-sm text-neg">{r.error}</p>}{r.note&&<p className="text-sm text-muted">{r.note}</p>}
+              {r.decision?<DecisionDetails decision={r.decision}/>:<p className="text-sm text-muted">Sin tesis de IA asociada a esta orden.</p>}
+            </div>
+          </details>;
+        })}
+        {rows.length===0&&<Empty title="Sin órdenes con estos filtros"/>}
+      </div>
     </>
   );
 }
