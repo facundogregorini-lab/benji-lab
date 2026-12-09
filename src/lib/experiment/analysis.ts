@@ -169,7 +169,8 @@ async function analyze(
   opts: AnalysisOptions,
   f: { dryRun: boolean; isMock: boolean; useMockAgent: boolean; remaining: number; agentConfig: Record<string, unknown> & { max_tool_calls: number; max_output_tokens: number; candidates: number; reasoning_effort: string } },
 ) {
-  const universe = (await getLatestUniverse())!;
+  const universe = await getLatestUniverse(opts.cutoffDate);
+  if (!universe) throw new Error("No universe available at the data cutoff");
   const sectorOf = new Map(universe.members.map((m) => [m.symbol, m.sector]));
   const names = new Map(universe.members.map((m) => [m.symbol, m.name]));
   const { rows: screen, fundamentals, prices } = await buildScreen(opts.cutoffDate);
