@@ -21,7 +21,7 @@ export const riskConfigSchema = z.object({
   count_limit_mode: z.enum(["fixed","model"]).optional(),
   max_position_weight: z.number().min(0.01).max(1).default(0.2),
   max_sector_weight: z.number().min(0.05).max(1).default(0.4),
-  max_positions: z.number().int().min(1).max(100).default(15),
+  max_positions: z.number().int().min(1).max(600).default(15),
   /** Rotación máxima (compras+ventas)/2 sobre el valor de cartera en un rebalanceo ordinario. */
   max_turnover_rebalance: z.number().min(0).max(2).default(0.5),
   /** Rotación máxima en un día hábil no programado (decisiones extraordinarias). */
