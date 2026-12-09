@@ -137,11 +137,11 @@ export async function lastBarDate(adjustment: "raw" | "all" = "raw"): Promise<st
 
 // ---------------------------------------------------------------- fundamentales
 
-export async function getLatestFundamentals(symbols: string[]) {
+export async function getLatestFundamentals(symbols: string[], asOf?: string) {
   if (!symbols.length) return new Map<string, { data: unknown; fetched_at: string; latest_filed: string | null; source_url: string }>();
   const rows = await sql()<{ symbol: string; data: unknown; fetched_at: string; latest_filed: string | null; source_url: string }[]>`
     select distinct on (symbol) symbol, data, fetched_at, latest_filed, source_url from fundamentals
-    where symbol = any(${symbols}) order by symbol, fetched_at desc`;
+    where symbol = any(${symbols}) ${asOf ? sql()`and latest_filed <= ${asOf}` : sql()``} order by symbol, fetched_at desc`;
   return new Map(rows.map((r) => [r.symbol, r]));
 }
 
