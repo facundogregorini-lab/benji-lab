@@ -23,7 +23,22 @@ export const riskConfigSchema = z.object({
   cash_buffer: z.number().min(0).max(0.1).default(0.01),
 });
 
+/** Draft strategies are versioned but never scheduled or sent to the broker.
+ * Activation requires a dedicated execution ledger and verified model pricing. */
+export const agentProfileSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string().trim().min(2).max(60),
+  model: z.string().trim().min(1).max(120),
+  mandate: z.string().trim().min(10).max(6000),
+  risk: riskConfigSchema,
+  analysis_frequency: z.enum(["daily","weekly_only"]),
+  rebalance_frequency: z.enum(["weekly","biweekly","monthly"]),
+  status: z.literal("draft"),
+});
+export type AgentProfile = z.infer<typeof agentProfileSchema>;
+
 export const experimentConfigSchema = z.object({
+  agent_profiles: z.array(agentProfileSchema).max(12).default([]),
   agent_enabled: z.boolean().default(true),
   kill_switch: z.boolean().default(false),
   execution_mode: z.enum(["dry_run", "paper"]).default("dry_run"),
