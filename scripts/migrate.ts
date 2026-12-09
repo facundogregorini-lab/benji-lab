@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import postgres from "postgres";
 
-const url = process.env.DATABASE_URL;
+const url = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;
 if (!url) throw new Error("Falta DATABASE_URL");
 const db = postgres(url, { prepare: false, max: 1, onnotice: () => {} });
 const dir = join(process.cwd(), "supabase", "migrations");
