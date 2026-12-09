@@ -163,10 +163,10 @@ export async function getSnapshots(participantId: string) {
 
 // ---------------------------------------------------------------- costos IA
 
-export async function aiCostForMonth(month: string): Promise<number> {
+export async function aiCostForMonth(month: string,participantId?:string): Promise<number> {
   const r = await sql()<{ c: number | null }[]>`
     select coalesce(sum(cost_usd), 0) as c from ai_usage
-    where to_char(occurred_at at time zone 'America/New_York', 'YYYY-MM') = ${month} and not is_mock`;
+    where to_char(occurred_at at time zone 'America/New_York', 'YYYY-MM') = ${month} and not is_mock ${participantId ? sql()`and participant_id=${participantId}` : sql()``}`;
   return Number(r[0]?.c ?? 0);
 }
 
