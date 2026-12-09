@@ -8,11 +8,14 @@ export interface ChartSeries {
   name: string;
   color: string;
   dashed?: boolean;
+  model?: string;
 }
 
 const RANGES = [
+  { id: "7D", days: 5 },
   { id: "1M", days: 21 },
   { id: "3M", days: 63 },
+  { id: "6M", days: 126 },
   { id: "1A", days: 252 },
   { id: "Todo", days: Infinity },
 ] as const;
@@ -28,6 +31,8 @@ const shortDate = (s: string) => new Date(`${s}T00:00:00Z`).toLocaleDateString("
 export function CompetitionChart({ points, series }: { points: Record<string, number | string | null>[]; series: ChartSeries[] }) {
   const [range, setRange] = useState<(typeof RANGES)[number]["id"]>("Todo");
 
+  const [hidden, setHidden] = useState<string[]>([]);
+  const visible = series.filter(s => !hidden.includes(s.key));
   const data = useMemo(() => {
     const days = RANGES.find((r) => r.id === range)!.days;
     const slice = Number.isFinite(days) ? points.slice(-(days + 1)) : points;
@@ -48,42 +53,27 @@ export function CompetitionChart({ points, series }: { points: Record<string, nu
     for (let i = data.length - 1; i >= 0; i--) if (typeof data[i][key] === "number") return i;
     return -1;
   };
-  const finals = series.map((s) => ({ ...s, i: lastIdx(s.key), v: (data[lastIdx(s.key)]?.[s.key] as number | undefined) ?? null }));
+  const finals = visible.map((s) => ({ ...s, i: lastIdx(s.key), v: (data[lastIdx(s.key)]?.[s.key] as number | undefined) ?? null }));
 
   return (
     <div>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <ul className="flex flex-wrap gap-x-5 gap-y-1.5 text-sm" aria-label="Leyenda">
-          {finals.map((s) => (
-            <li key={s.key} className="flex items-center gap-2">
-              <svg width="18" height="8" aria-hidden>
-                <line x1="1" x2="17" y1="4" y2="4" stroke={s.color} strokeWidth="2" strokeDasharray={s.dashed ? "4 3" : undefined} strokeLinecap="round" />
-              </svg>
-              <span className="text-[var(--fg)]">{s.name}</span>
-              <span className="tabular text-[var(--muted)]">{pct(s.v)}</span>
-            </li>
-          ))}
-        </ul>
-        <div role="group" aria-label="Rango" className="flex rounded-md border border-[var(--border)] p-0.5 text-xs">
-          {RANGES.map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              onClick={() => setRange(r.id)}
-              aria-pressed={range === r.id}
-              className={`rounded px-2.5 py-1 ${range === r.id ? "bg-[var(--border)] text-[var(--fg)]" : "text-[var(--muted)] hover:text-[var(--fg)]"}`}
-            >
-              {r.id}
-            </button>
-          ))}
-        </div>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        {series.map(s => {
+          const v = finals.find(f => f.key === s.key)?.v;
+          const enabled = !hidden.includes(s.key);
+          return <button key={s.key} type="button" aria-pressed={enabled} onClick={() => setHidden(h => enabled ? h.length < series.length - 1 ? [...h, s.key] : h : h.filter(k => k !== s.key))} className={`flex min-h-12 items-center gap-2 rounded-xl border px-3 py-2 text-left text-sm ${enabled?"border-border-strong bg-panel-2":"border-border opacity-50"}`}>
+            <span className="h-3 w-3 shrink-0 rounded-full" style={{background:s.color}}/>
+            <span><span className="block font-medium">{s.name}</span>{s.model && <span className="block text-xs text-muted">{s.model}</span>}</span>
+            <span className="ml-1 tabular font-semibold" style={{color:s.color}}>{pct(v)}</span>
+          </button>;
+        })}
       </div>
-      <div className="h-[340px] w-full">
+      <div className="h-[300px] w-full sm:h-[370px]">
         <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={data} margin={{ top: 12, right: 64, bottom: 4, left: 4 }}>
+          <LineChart data={data} margin={{ top: 18, right: 72, bottom: 4, left: 0 }}>
             <CartesianGrid stroke="#23252a" vertical={false} />
-            <XAxis dataKey="date" tickFormatter={shortDate} stroke="#8b8f98" tick={{ fontSize: 11 }} tickLine={false} axisLine={false} minTickGap={40} />
-            <YAxis tickFormatter={(v: number) => pct(v, 0)} stroke="#8b8f98" tick={{ fontSize: 11 }} tickLine={false} axisLine={false} width={48} domain={["auto", "auto"]} />
+            <XAxis dataKey="date" tickFormatter={shortDate} stroke="#8b8f98" tick={{ fontSize: 11 }} tickLine={false} axisLine={false} minTickGap={32} />
+            <YAxis tickFormatter={(v: number) => pct(v, 0)} stroke="#8b8f98" tick={{ fontSize: 11 }} tickLine={false} axisLine={false} width={38} domain={["auto", "auto"]} />
             <ReferenceLine y={0} stroke="#3a3d44" />
             <Tooltip
               cursor={{ stroke: "#8b8f98", strokeWidth: 1 }}
@@ -100,7 +90,7 @@ export function CompetitionChart({ points, series }: { points: Record<string, nu
                           <div key={s.key} className="flex items-center justify-between gap-4">
                             <span className="flex items-center gap-1.5">
                               <span className="inline-block h-2 w-2 rounded-full" style={{ background: s.color }} />
-                              {s.name}
+                              {s.name}{s.model ? " · " + s.model : ""}
                             </span>
                             <span className="tabular">{pct(p.value as number)}</span>
                           </div>
@@ -119,7 +109,7 @@ export function CompetitionChart({ points, series }: { points: Record<string, nu
                 stroke={s.color}
                 strokeWidth={2}
                 strokeDasharray={s.dashed ? "5 4" : undefined}
-                connectNulls
+                connectNulls={false}
                 isAnimationActive={false}
                 activeDot={{ r: 4, stroke: "#111215", strokeWidth: 2 }}
                 dot={(props: { cx?: number; cy?: number; index?: number }) => {
@@ -132,6 +122,9 @@ export function CompetitionChart({ points, series }: { points: Record<string, nu
             <EndPills items={finals} />
           </LineChart>
         </ResponsiveContainer>
+      </div>
+      <div role="group" aria-label="Período del rendimiento" className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+        {RANGES.map(r=><button key={r.id} type="button" onClick={()=>setRange(r.id)} aria-pressed={range===r.id} className={`min-h-11 rounded-full border px-3 text-sm font-medium ${range===r.id?"border-border-strong bg-panel-2 text-fg":"border-border text-muted hover:text-fg"}`}>{r.id}</button>)}
       </div>
     </div>
   );
