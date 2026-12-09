@@ -39,7 +39,7 @@ async function main(){
  const shortlist=selectCandidates(rows,40,new Set()).map(x=>x.symbol);
  step="fundamentals";
  const fund=await refreshFundamentals(cutoff,shortlist,60,Date.now()+160000);
- result.fundamentals={refreshed:"refreshed" in fund?fund.refreshed:0,errors:"errors" in fund?fund.errors.length:0};
+ result.fundamentals={refreshed:"refreshed" in fund?fund.refreshed:0,errors:"errors" in fund?(fund.errors?.length??0):0};
  if(Number((result.fundamentals as {refreshed:number}).refreshed)<20)throw new Error("fundamental_coverage");
  step="news";
  result.news=await refreshNews(shortlist.slice(0,25),addDays(cutoff,-5)+"T00:00:00Z",new Date().toISOString());
