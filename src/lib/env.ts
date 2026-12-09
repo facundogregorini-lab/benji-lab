@@ -30,6 +30,8 @@ const schema = z.object({
   SEC_USER_AGENT: z.string().optional(),
   FRED_API_KEY: z.string().optional(),
   RALLIES_API_KEY: z.string().optional(),
+  RALLIES_RESEARCH_ENABLED: z.enum(["true", "false"]).default("false"),
+  RALLIES_BENCHMARK_ENABLED: z.enum(["true", "false"]).default("false"),
   AI_COMMITTEE_ENABLED: z.enum(["true", "false"]).default("false"),
 
   CRON_SECRET: z.string().optional(),
