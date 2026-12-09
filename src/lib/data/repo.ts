@@ -59,12 +59,13 @@ function diff(before: Record<string, unknown>, after: Record<string, unknown>, p
   return out;
 }
 
-export async function saveConfig(experimentId: string, next: ExperimentConfig, actor: string, reason: string) {
+export async function saveConfig(experimentId: string, next: ExperimentConfig, actor: string, reason: string, expectedVersion?:number) {
   const parsed = experimentConfigSchema.parse(next);
   return sql().begin(async (tx) => {
     const cur = await tx<{ version: number; config: ExperimentConfig }[]>`
       select version, config from settings_versions where experiment_id = ${experimentId}
       order by version desc limit 1 for update`;
+    if(expectedVersion!=null&&cur[0]?.version!==expectedVersion)throw Error("La configuración cambió; actualizá la página y reintentá");
     const version = (cur[0]?.version ?? 0) + 1;
     const changes = cur[0] ? diff(cur[0].config as never, parsed as never) : ["configuración inicial"];
     if (cur[0] && changes.length === 0) return { version: cur[0].version, changes };
