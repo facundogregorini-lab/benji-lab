@@ -32,7 +32,8 @@ async function prevValue(participantId: string, date: string) {
 
 async function upsertSnapshot(p: Participant, date: string, s: { total: number; cash: number; positionsValue: number; positions: unknown; realized: number; unrealized: number; dividends: number; fees: number; aiCost: number; pricesAsOf: string; source: string; isMock: boolean }) {
   const prev = await prevValue(p.id, date);
-  const daily = prev ? s.total / prev - 1 : null;
+  const base = prev ?? (p.start_date === date ? p.initial_capital : null);
+  const daily = base && base > 0 ? s.total / base - 1 : null;
   await sql()`insert into portfolio_snapshots (participant_id, date, total_value, cash, positions_value, positions, realized_pl, unrealized_pl,
       dividends_cum, fees_cum, ai_cost_cum, daily_return, prices_as_of, price_source, is_mock)
     values (${p.id}, ${date}, ${s.total}, ${s.cash}, ${s.positionsValue}, ${sql().json(s.positions as never)}, ${s.realized}, ${s.unrealized},
@@ -49,6 +50,7 @@ async function snapshotAi(p: Participant, date: string) {
   const open = [...book.positions.values()].filter((x) => x.qty > 0).map((x) => x.symbol);
   const closes = await getCloses(open, date, "raw");
   const stale = [...closes.values()].filter((c) => c.date !== date);
+  if (closes.size !== open.length || stale.length) return { skipped: "Faltan cierres de la sesión para posiciones abiertas" };
   const v = valueBook(book, new Map([...closes].map(([s, c]) => [s, c.close])));
   const pricesAsOf = [...closes.values()].reduce((m, c) => (c.date < m ? c.date : m), date);
   return upsertSnapshot(p, date, {
@@ -73,7 +75,7 @@ async function snapshotBenchmark(p: Participant, start: string, date: string) {
   const [adjStart] = await sql()<{ close: number }[]>`select close from price_bars where symbol = ${sym} and adjustment = 'all' and date = ${start}`;
   const [adjNow] = await sql()<{ close: number; date: string }[]>`select close, date from price_bars where symbol = ${sym} and adjustment = 'all' and date <= ${date} order by date desc limit 1`;
   const [rawNow] = await sql()<{ close: number }[]>`select close from price_bars where symbol = ${sym} and adjustment = 'raw' and date <= ${date} order by date desc limit 1`;
-  if (!rawStart || !adjStart || !adjNow || !rawNow) return { skipped: `Faltan barras de ${sym} para ${start}/${date}` };
+  if (!rawStart || !adjStart || !adjNow || !rawNow || adjNow.date !== date) return { skipped: `Faltan barras de ${sym} para ${start}/${date}` };
   const adjOpen0 = rawStart.open * (adjStart.close / rawStart.close);
   const total = p.initial_capital * (adjNow.close / adjOpen0);
   return upsertSnapshot(p, date, {
