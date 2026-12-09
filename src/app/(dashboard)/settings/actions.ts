@@ -6,6 +6,7 @@ import { requireAdmin } from "@/lib/auth/server";
 import { sql } from "@/lib/db";
 import { flags } from "@/lib/env";
 import { getConfig, getCurrentExperiment, saveConfig } from "@/lib/data/repo";
+import { activateAgent } from "@/lib/experiment/activate-agent";
 import { agentProfileSchema, experimentConfigSchema } from "@/lib/experiment/config";
 import { addParticipant, ensureExperiment, startExperiment } from "@/lib/experiment/lifecycle";
 import { verifyModel } from "@/lib/agent/runner";
@@ -112,6 +113,7 @@ export async function saveAgentProfileAction(_: ActionState, fd: FormData): Prom
     const id=String(fd.get("profile_id")??"");
     const existing=config.agent_profiles.find(p=>p.id===id);
     if(id&&!existing) throw Error("Estrategia no encontrada");
+    if(existing?.status==="active") throw Error("El mandato activo es inmutable; creá una nueva estrategia para conservar la comparabilidad");
     if(!existing&&config.agent_profiles.length>=12) throw Error("Máximo de 12 estrategias en borrador");
     const profile=agentProfileSchema.parse({
       id:existing?.id??randomUUID(),
@@ -121,12 +123,20 @@ export async function saveAgentProfileAction(_: ActionState, fd: FormData): Prom
       risk:{...config.risk,max_position_weight:pct(fd,"max_position_weight"),max_sector_weight:pct(fd,"max_sector_weight"),max_positions:num(fd,"max_positions")},
       analysis_frequency:String(fd.get("analysis_frequency")),
       rebalance_frequency:String(fd.get("rebalance_frequency")),
+      max_run_cost_usd:num(fd,"max_run_cost_usd")||1,
       status:"draft",
     });
     if(config.agent_profiles.some(p=>p.id!==profile.id&&p.name.toLowerCase()===profile.name.toLowerCase()))throw Error("Ya existe una estrategia con ese nombre");
     const profiles=existing?config.agent_profiles.map(p=>p.id===profile.id?profile:p):[...config.agent_profiles,profile];
     return saveConfig(exp.id,{...config,agent_profiles:profiles},actor,"Estrategia en borrador: "+profile.name);
   },()=> "Estrategia guardada en borrador. No se programan análisis ni órdenes.");
+}
+
+export async function activateAgentAction(_:ActionState,fd:FormData):Promise<ActionState>{
+ return guard(async actor=>{
+  await throttle("agent-activation:"+actor,5);
+  return activateAgent(String(fd.get("profile_id")),num(fd,"account_slot"),actor);
+ },start=>"Agente activado desde "+start+". Sólo cuenta paper.");
 }
 
 export async function addParticipantAction(_: ActionState, fd: FormData): Promise<ActionState> {
