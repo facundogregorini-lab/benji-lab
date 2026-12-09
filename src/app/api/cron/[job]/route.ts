@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { env } from "@/lib/env";
 import { runJob, todayNY, type JobName } from "@/lib/jobs/routines";
 
-export const maxDuration = 300;
+export const maxDuration = 800;
 export const dynamic = "force-dynamic";
 
 const JOBS: JobName[] = ["prepare", "analyze", "execute", "close", "monthly"];
@@ -17,6 +17,7 @@ function authorized(req: Request): boolean {
 }
 
 export async function GET(req: Request, ctx: RouteContext<"/api/cron/[job]">) {
+  if (process.env.VERCEL === "1" && process.env.VERCEL_ENV !== "production") return NextResponse.json({ error: "production only" }, { status: 403 });
   if (!authorized(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const { job } = await ctx.params;
   if (!JOBS.includes(job as JobName)) return NextResponse.json({ error: "unknown job" }, { status: 404 });
