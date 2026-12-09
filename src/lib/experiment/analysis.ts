@@ -33,6 +33,8 @@ export interface AnalysisOptions {
 
 export function pricingFor(model: string): Pricing {
   const e = env();
+  if(model==="gpt-6.2-sol")return {model,input:2,cachedInput:.1,cacheWrite:2.5,output:10,source:"OpenAI GPT-6.2 Sol model documentation 2026-12-09; Standard short context, 30m cache"};
+  if(model!==e.OPENAI_MODEL)throw Error("Modelo sin tarifas verificadas");
   return {
     model,
     input: e.OPENAI_PRICE_INPUT_PER_MTOK,
@@ -157,6 +159,8 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   const effort = weekly ? config.reasoning_effort_weekly : config.reasoning_effort_daily;
   const agentConfig = {
     reasoning_effort: effort,
+    research:config.research,
+    max_input_tokens:config.agent.max_input_tokens,
     max_tool_calls: weekly ? config.agent.max_tool_calls_weekly : config.agent.max_tool_calls_daily,
     max_output_tokens: config.agent.max_output_tokens,
     candidates: weekly ? config.agent.candidates_weekly : config.agent.candidates_daily,
@@ -269,6 +273,8 @@ async function analyze(
       reasoningEffort: f.agentConfig.reasoning_effort as never,
       maxToolCalls: f.agentConfig.max_tool_calls,
       maxOutputTokens: f.agentConfig.max_output_tokens,
+      maxInputTokens:config.agent.max_input_tokens,
+      research:{...config.research,pricing:pricingFor(config.research.model)},
       maxRunCostUsd: config.budget.max_run_cost_usd,
       remainingMonthlyBudgetUsd: f.remaining,
       pricing: pricingFor(config.model),
@@ -277,7 +283,7 @@ async function analyze(
       toolContext: { cutoffDate: opts.cutoffDate, cutoffTs: snapshot.data_cutoff.news_until, participantId: ai.id, screen, names, fundamentals, prices, portfolio: portfolioPublic },
       onUsage: async (responseId, model, u, c) => {
         await sql()`insert into ai_usage (run_id, participant_id, model, response_id, input_tokens, cached_tokens, cache_write_tokens, output_tokens, reasoning_tokens, cost_usd, pricing)
-          values (${runId}, ${ai.id}, ${model}, ${responseId}, ${u.input_tokens}, ${u.cached_tokens}, ${u.cache_write_tokens}, ${u.output_tokens}, ${u.reasoning_tokens}, ${c}, ${sql().json(pricingFor(config.model) as never)})
+          values (${runId}, ${ai.id}, ${model}, ${responseId}, ${u.input_tokens}, ${u.cached_tokens}, ${u.cache_write_tokens}, ${u.output_tokens}, ${u.reasoning_tokens}, ${c}, ${sql().json(pricingFor(model) as never)})
           on conflict (response_id) do nothing`;
       },
     });
