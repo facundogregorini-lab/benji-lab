@@ -1,4 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "crons": []
+  "crons": [],
+  "buildCommand": "node --conditions=react-server --import tsx scripts/universe-validation.ts && npm run build"
 }
