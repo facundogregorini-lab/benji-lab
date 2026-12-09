@@ -3,6 +3,7 @@ import { alpacaNews, alpacaPrices } from "./alpaca";
 import { fredMacro } from "./fred";
 import { mockPrices } from "./mock";
 import { secFundamentals } from "./sec";
+import { ralliesResearch } from "./rallies";
 import type { FundamentalsSource, MacroSource, NewsSource, PriceSource, ResearchSource } from "./types";
 
 export * from "./types";
@@ -16,7 +17,7 @@ const PRICE_SOURCES: PriceSource[] = [alpacaPrices];
 const NEWS_SOURCES: NewsSource[] = [alpacaNews];
 const FUNDAMENTALS_SOURCES: FundamentalsSource[] = [secFundamentals];
 const MACRO_SOURCES: MacroSource[] = [fredMacro];
-const RESEARCH_SOURCES: ResearchSource[] = []; // MVP: ninguna (extensión prevista: Rallies MCP)
+const RESEARCH_SOURCES: ResearchSource[] = [ralliesResearch];
 
 /** Fuente de precios activa; el mock sólo entra si no hay ninguna real y ALLOW_MOCKS lo permite. */
 export function priceSource(): PriceSource {
