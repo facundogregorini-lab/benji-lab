@@ -1,45 +1,30 @@
 import "server-only";
-import { cookies } from "next/headers";
 import { connection } from "next/server";
 import { redirect } from "next/navigation";
-import { createServerClient } from "@supabase/ssr";
+import { createNeonAuth } from "@neon/auth/next/server";
 import { adminEmails, env, flags } from "@/lib/env";
+import { sql } from "@/lib/db";
 
-export async function supabaseServer() {
-  const store = await cookies();
-  return createServerClient(env().NEXT_PUBLIC_SUPABASE_URL!, env().NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
-    cookies: {
-      getAll: () => store.getAll(),
-      setAll: (toSet) => {
-        try {
-          toSet.forEach(({ name, value, options }) => store.set(name, value, options));
-        } catch {
-          // llamado desde un Server Component: el proxy refresca la sesión
-        }
-      },
-    },
-  });
+export function neonAuth() {
+  if (!flags.hasNeonAuth()) throw new Error("Neon Auth no configurado");
+  return createNeonAuth({ baseUrl: env().NEON_AUTH_BASE_URL!, cookies: { secret: env().NEON_AUTH_COOKIE_SECRET! } });
 }
 
-export interface Viewer {
-  email: string;
-  devBypass: boolean;
-}
+export interface Viewer { email: string; devBypass: boolean }
 
-/**
- * Exige un usuario autenticado y presente en ADMIN_EMAILS. Sin Supabase configurado, sólo en
- * desarrollo con ALLOW_MOCKS=true se permite un acceso local marcado como "dev".
- */
+/** Application authorization is server-side and fail-closed. The DB is never queried by the browser. */
 export async function requireAdmin(): Promise<Viewer> {
-  await connection(); // todo el dashboard se renderiza por request (datos vivos, sesión)
-  if (!flags.hasSupabaseAuth()) {
+  await connection();
+  if (!flags.hasNeonAuth()) {
     if (flags.mocksAllowed()) return { email: "dev@localhost", devBypass: true };
     redirect("/login?error=config");
   }
-  const supabase = await supabaseServer();
-  const { data } = await supabase.auth.getUser();
-  const email = data.user?.email?.toLowerCase();
-  if (!email) redirect("/login");
-  if (!adminEmails().includes(email)) redirect("/login?error=forbidden");
+  const { data: session, error } = await neonAuth().getSession();
+  const email = session?.user?.email?.toLowerCase();
+  if (error || !email) redirect("/login");
+  if (session.user.emailVerified !== true || !adminEmails().includes(email)) redirect("/login?error=forbidden");
+  if (!flags.hasDatabase()) redirect("/login?error=config");
+  const rows = await sql()`select 1 from public.app_admins where lower(email) = ${email} limit 1`;
+  if (!rows.length) redirect("/login?error=forbidden");
   return { email, devBypass: false };
 }
