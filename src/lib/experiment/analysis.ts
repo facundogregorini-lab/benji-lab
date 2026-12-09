@@ -75,7 +75,7 @@ async function fractionableMap(symbols: string[], useBroker: boolean): Promise<M
   return m;
 }
 
-async function turnoverLast30d(participantId: string, portfolioValue: number): Promise<number> {
+export async function turnoverLast30d(participantId: string, portfolioValue: number): Promise<number> {
   if (portfolioValue <= 0) return 0;
   const r = await sql()<{ t: number | null }[]>`
     select coalesce(sum(filled_qty * filled_avg_price), 0) as t from orders

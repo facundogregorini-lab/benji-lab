@@ -5,7 +5,7 @@ import { getBroker } from "@/lib/brokers";
 import { getCloses, getConfig, getCurrentExperiment, getLatestUniverse, getParticipants } from "@/lib/data/repo";
 import { portfolioContext } from "@/lib/intelligence/context";
 import { evaluateProposals } from "@/lib/risk/engine";
-import { clientOrderId } from "@/lib/experiment/analysis";
+import { clientOrderId, turnoverLast30d } from "@/lib/experiment/analysis";
 import { nyDate } from "@/lib/calendar/time";
 
 /**
@@ -42,6 +42,11 @@ export async function placeManualOrder(
   const paper = exp.status === "active" && config.execution_mode === "paper" && getBroker().isConfigured();
   const isMock = exp.is_mock;
 
+  // Igual que la IA: con broker real (paper) se consulta si el activo es negociable y fraccionable.
+  const asset = paper ? await getBroker().getAsset(symbol) : { tradable: true, fractionable: true };
+  if (paper && !asset?.tradable) throw new Error(`${symbol} no es negociable en ${getBroker().label}`);
+  const fractionable = asset?.fractionable ?? false;
+
   return sql().begin(async (tx) => {
     const [run] = await tx<{ id: string }[]>`
       insert into agent_runs (experiment_id, participant_id, run_type, trading_date, status, is_mock, dry_run, model_requested, prompt_version, agent_config, settings_version, finished_at)
@@ -66,8 +71,8 @@ export async function placeManualOrder(
         killSwitch: config.kill_switch || flags.hardKillSwitch(),
         agentEnabled: true,
         budgetExceeded: false,
-        turnover30d: 0,
-        fractionable: () => true,
+        turnover30d: await turnoverLast30d(p.id, portfolio.total_value),
+        fractionable: () => fractionable,
       },
     );
     const ev = risk.evaluations[0];
@@ -78,7 +83,7 @@ export async function placeManualOrder(
       returning id`;
     if (ev.order) {
       const o = ev.order;
-      const byQty = o.side === "sell";
+      const byQty = o.side === "sell" || !fractionable;
       await tx`insert into orders (experiment_id, participant_id, decision_id, risk_evaluation_id, client_order_id, broker, symbol, side,
           notional, qty, reference_price, status, is_mock, origin, note)
         values (${exp.id}, ${p.id}, ${d.id}, ${re.id}, ${clientOrderId(d.id, o.side)}, ${paper ? getBroker().id : "dry_run"},
