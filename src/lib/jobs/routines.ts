@@ -74,7 +74,7 @@ export async function runJob(job: JobName, ctx: JobContext) {
         const coverage=await sql()< {n:number}[]>`select count(distinct symbol)::int as n from price_bars where date=${cutoff} and adjustment='all' and not is_mock`;
         if (flags.hasAlpaca() && coverage[0].n < universe.count) throw new Error("Cobertura insuficiente de precios para el análisis");
         const ids = flags.hasSec() ? await refreshIdentifiers() : { skipped: "sin SEC_USER_AGENT" };
-        const macro = await refreshMacro();
+        const macro = await refreshMacro(cutoff);
         // Prioridad de fundamentales y noticias: tenencias + candidatos.
         const exp = await getCurrentExperiment();
         const traders = exp ? (await getParticipants(exp.id)).filter((p) => p.kind !== "passive_benchmark") : [];
@@ -122,11 +122,13 @@ export async function runJob(job: JobName, ctx: JobContext) {
         if (!ctx.force && nyMinutes() < close + 20) return { skipped: "Aún no se cumplieron 20 min desde el cierre (datos SIP con 15 min de retraso)" };
         const exp = await getCurrentExperiment();
         const cfg = exp ? (await getConfig(exp.id)).config : null;
+        if (!exp || exp.status !== "active" || !exp.start_date || ctx.today < exp.start_date) return { skipped: "Experimento no activo" };
         if (cfg) await syncOpenOrders(cfg.simulated_commission_bps);
         const prices = await refreshPrices(ctx.today);
         const dividends = await syncDividends(addDays(ctx.today, -10));
         const snapshots = await recordSnapshots(ctx.today);
         const reconciliation = await reconcile();
+        if (reconciliation.status !== "ok" || Object.values(snapshots).some(s => s && typeof s === "object" && "skipped" in s)) throw new Error("Cierre incompleto: revisar valuación y conciliación");
         const ralliesBenchmark = Date.now() + 10_000 < ctx.deadline ? await captureRalliesBenchmark(ctx.today) : { skipped: "deadline" };
         return { prices, dividends, snapshots, reconciliation, ralliesBenchmark };
       });
