@@ -1,5 +1,4 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "crons": [],
-  "buildCommand": "node --conditions=react-server --import tsx scripts/bootstrap-draft.ts && npm run build"
+  "crons": []
 }
