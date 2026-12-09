@@ -12,17 +12,22 @@ export async function verifyDedicatedAccount(slot:number,capital:number,c:Experi
  const main=await withPaperAccount(1,getAccount);
  const account=await withPaperAccount(slot,getAccount);
  const hash=accountFingerprint(account.id);
+ const primary_account_fingerprint=accountFingerprint(main.id);
+ if(c.primary_account_fingerprint&&c.primary_account_fingerprint!==primary_account_fingerprint)throw Error("La identidad de la cuenta principal cambió");
  if(account.id===main.id||c.agent_profiles.some(p=>p.status==="active"&&(p.account_slot===slot||p.account_fingerprint===hash)))throw Error("La cuenta paper ya está asignada a otro agente");
  const [positions,orders]=await withPaperAccount(slot,()=>Promise.all([getPositions(),listOrders({status:"open"})]));
  if(account.status!=="ACTIVE"||account.account_blocked||account.trading_blocked||account.currency!=="USD"||!Number.isFinite(Number(account.cash))||Number(account.cash)<capital||positions.length||orders.length)throw Error("La cuenta paper debe estar activa, vacía y con capital suficiente");
- return hash;
+ return {account_fingerprint:hash,primary_account_fingerprint};
 }
 export async function withParticipantAccount<T>(p:Participant,c:ExperimentConfig,fn:()=>Promise<T>):Promise<T>{
  const slot=accountSlotFor(p,c);
  const profile=profileFor(p,c);
  if(!hasPaperAccount(slot))throw Error("Faltan credenciales paper");
+ const main=await withPaperAccount(1,getAccount);
+ const mainHash=accountFingerprint(main.id);
+ if(c.primary_account_fingerprint&&c.primary_account_fingerprint!==mainHash)throw Error("La identidad de la cuenta principal cambió");
+ if(c.agent_profiles.some(a=>a.status==="active"&&a.account_fingerprint===mainHash))throw Error("La cuenta principal está asignada a otro agente");
  if(profile){
-  const main=await withPaperAccount(1,getAccount);
   const a=await withPaperAccount(slot,getAccount);
   if(a.id===main.id||accountFingerprint(a.id)!==profile.account_fingerprint||a.status!=="ACTIVE"||a.account_blocked||a.trading_blocked)throw Error("Identidad de cuenta paper distinta o no operativa");
  }
