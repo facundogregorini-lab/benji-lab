@@ -10,7 +10,7 @@ const LINKS = [
  {href:"/intelligence",label:"Análisis",icon:Brain},
  {href:"/transactions",label:"Órdenes",icon:ArrowLeftRight},
  {href:"/journal",label:"Historial",icon:BookOpen},
- {href:"/experiment",label:"Metodología",icon:FlaskConical},
+ {href:"/experiment",label:"Metodología",icon:ClipboardList},
  {href:"/settings",label:"Ajustes",icon:Settings},
 ];
 export function Nav(){
