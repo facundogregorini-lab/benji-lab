@@ -98,7 +98,7 @@ export default async function SettingsPage() {
         <Card id="participantes" className="xl:col-span-2">
           <CardHeader title="Agentes de inversión" description="El agente define el mandato y las reglas; el modelo es el motor de IA. Las nuevas estrategias se guardan en borrador hasta validar su ejecución independiente."/>
           <CardBody className="space-y-4">
-            {competitors.map(p=><div key={p.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border p-4"><div className="flex items-center gap-3"><span className="h-3 w-3 rounded-full" style={{background:colorFor(p.color_slot)}}/><div><p className="font-semibold">{p.slug==="ai-main"?"Estrategia fundamental":p.display_name}</p><p className="mt-1 text-sm text-muted">{p.slug==="ai-main"?c.model:p.model??"Manual"} · {p.start_date??"Sin fecha"}</p></div></div><Badge tone={p.active?"pos":"muted"}>{p.active?"Activo":"Inactivo"}</Badge></div>)}
+            {competitors.map(p=><div key={p.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border p-4"><div className="flex items-center gap-3"><span className="h-3 w-3 rounded-full" style={{background:colorFor(p.color_slot)}}/><div><p className="font-semibold">{p.slug==="ai-main"?"Estrategia fundamental":p.display_name}</p><p className="mt-1 text-sm text-muted">{p.slug==="ai-main"?c.model:p.model??"Manual"} · {p.start_date??"Sin fecha"}</p></div></div><Badge tone={p.active?"pos":"neutral"}>{p.active?"Activo":"Inactivo"}</Badge></div>)}
             {c.agent_profiles.map(profile=><details key={profile.id} className="rounded-xl border border-border p-4"><summary className="cursor-pointer"><span className="font-semibold">{profile.name}</span><span className="ml-2 text-sm text-muted">· {profile.model} · Borrador</span></summary><div className="mt-4"><ActionForm action={saveAgentProfileAction} submit="Guardar cambios"><ProfileFields config={c} profile={profile}/></ActionForm></div></details>)}
             <details className="rounded-xl border border-border p-4"><summary className="cursor-pointer font-semibold">+ Nueva estrategia</summary><div className="mt-4"><ActionForm action={saveAgentProfileAction} submit="Guardar borrador" variant="primary"><ProfileFields config={c}/></ActionForm></div></details>
             <p className="text-sm text-muted">La estrategia activa conserva su cartera e historial. Los borradores no se analizan, no aparecen como rendimiento y no consumen presupuesto de IA. Para activar otras estrategias hace falta aislar su ejecución y validar tarifas del modelo.</p>
@@ -127,7 +127,7 @@ export default async function SettingsPage() {
                 </div>
               </ActionForm>
             ) : (
-              <p className="text-[13px] text-muted">Primero agregá “Mi portfolio” en Participantes.</p>
+              <p className="text-[13px] text-muted">La cartera manual requiere una cuenta de ejecución aislada.</p>
             )}
           </CardBody>
         </Card>
