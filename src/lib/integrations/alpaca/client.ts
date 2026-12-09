@@ -1,4 +1,5 @@
 import "server-only";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { env } from "@/lib/env";
 import { fetchWithRetry, HttpError, RateLimiter } from "@/lib/http";
 
@@ -20,14 +21,25 @@ export function assertPaperTradingUrl(url: string) {
 // Plan gratuito: 200 solicitudes/min → ~1 cada 320 ms para no saturar.
 const limiter = new RateLimiter(320);
 
-function headers(): Record<string, string> {
+const paperSlot = new AsyncLocalStorage<number>();
+export function withPaperAccount<T>(slot:number,fn:()=>Promise<T>):Promise<T>{
+ if(!Number.isInteger(slot)||slot<1||slot>4)throw Error("Cuenta paper inválida");
+ return paperSlot.run(slot,fn);
+}
+export function hasPaperAccount(slot:number){
+ if(slot===1)return !!(env().ALPACA_API_KEY_ID&&env().ALPACA_API_SECRET_KEY);
+ return slot>=2&&slot<=4&&Number.isInteger(slot)&&!!(process.env[`ALPACA_PAPER_${slot}_KEY_ID`]&&process.env[`ALPACA_PAPER_${slot}_SECRET_KEY`]);
+}
+function headers(slot=1): Record<string, string> {
   const e = env();
-  if (!e.ALPACA_API_KEY_ID || !e.ALPACA_API_SECRET_KEY) {
+  const key=slot===1?e.ALPACA_API_KEY_ID:process.env[`ALPACA_PAPER_${slot}_KEY_ID`];
+  const secret=slot===1?e.ALPACA_API_SECRET_KEY:process.env[`ALPACA_PAPER_${slot}_SECRET_KEY`];
+  if (!key || !secret) {
     throw new Error("Credenciales de Alpaca no configuradas (ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY)");
   }
   return {
-    "APCA-API-KEY-ID": e.ALPACA_API_KEY_ID,
-    "APCA-API-SECRET-KEY": e.ALPACA_API_SECRET_KEY,
+    "APCA-API-KEY-ID": key,
+    "APCA-API-SECRET-KEY": secret,
     Accept: "application/json",
   };
 }
@@ -44,7 +56,8 @@ export async function alpacaTrading<T>(
     url.toString(),
     {
       method,
-      headers: { ...headers(), ...(init.body ? { "Content-Type": "application/json" } : {}) },
+      redirect: "error",
+      headers: { ...headers(paperSlot.getStore()??1), ...(init.body ? { "Content-Type": "application/json" } : {}) },
       body: init.body ? JSON.stringify(init.body) : undefined,
     },
     // POST de órdenes: no se reintenta a ciegas (la idempotencia la maneja el motor con client_order_id).
