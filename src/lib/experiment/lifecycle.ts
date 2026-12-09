@@ -16,7 +16,7 @@ export const INITIAL_CAPITAL = 10_000;
 export async function ensureExperiment(actor = "system:setup") {
   const existing = await getCurrentExperiment();
   if (existing) return existing;
-  const cfg = { ...defaultConfig(), model: env().OPENAI_MODEL };
+  const cfg = { ...defaultConfig(), model: env().OPENAI_MODEL, kill_switch: true };
   const isMock = !flags.hasOpenAI() || !flags.hasAlpaca();
   const exp = await sql().begin(async (tx) => {
     const [e] = await tx<{ id: string }[]>`
@@ -47,19 +47,24 @@ export async function startExperiment(startDate: string, actor: string) {
   if (startDate < nyDate()) throw new Error("La fecha de inicio no puede estar en el pasado");
 
   const participants = (await getParticipants(exp.id)).filter((p) => p.active !== false);
+  if (participants.filter(p=>p.kind!=="passive_benchmark").length !== 1 || !participants.some(p=>p.slug==="ai-main")) throw new Error("V1.3 requiere una cuenta paper dedicada sólo a Astra");
+  const verified = await sql()`select 1 from agent_runs where experiment_id=${exp.id} and status='succeeded' and dry_run and not is_mock and output_valid is true limit 1`;
+  if (!verified.length) throw new Error("Primero completá un análisis real dry-run exitoso");
   await sql().begin(async (tx) => {
+    const locked = await tx<{status:string}[]>`select status from experiments where id=${exp.id} for update`;
+    if (locked[0]?.status!=="draft") throw new Error("El experimento ya fue iniciado");
     await tx`update experiments set status = 'active', start_date = ${startDate} where id = ${exp.id}`;
     for (const p of participants) {
       await tx`update participants set start_date = ${startDate} where id = ${p.id}`;
       await tx`insert into ledger_entries (participant_id, entry_type, amount, occurred_at, trade_date, external_ref, note)
-        values (${p.id}, 'deposit', ${p.initial_capital}, ${`${startDate}T09:00:00-05:00`}, ${startDate}, ${`deposit:initial:${p.id}`},
+        values (${p.id}, 'deposit', ${p.initial_capital}, (${startDate}::date + time '09:00') at time zone 'America/New_York', ${startDate}, ${`deposit:initial:${p.id}`},
           'Capital inicial virtual del experimento')`;
     }
     await tx`insert into methodology_changes (experiment_id, category, description, actor)
       values (${exp.id}, 'other', ${`Inicio formal del experimento el ${startDate} con USD ${INITIAL_CAPITAL} por participante`}, ${actor})`;
   });
   const { config } = await getConfig(exp.id);
-  await saveConfig(exp.id, { ...config, execution_mode: "paper" }, actor, "Inicio del experimento: modo paper");
+  await saveConfig(exp.id, { ...config, execution_mode: "paper", kill_switch: true }, actor, "Inicio del experimento: modo paper");
   return getCurrentExperiment();
 }
 
