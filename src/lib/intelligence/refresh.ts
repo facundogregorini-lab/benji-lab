@@ -1,14 +1,9 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { sql } from "@/lib/db";
-import { env, flags } from "@/lib/env";
 import { addDays } from "@/lib/calendar/time";
 import { fetchSp500Universe, SECTOR_ETFS } from "@/lib/integrations/ssga/universe";
-import { barDate, getDailyBars, getNews } from "@/lib/integrations/alpaca/data";
-import { companyFactsUrl, fetchCompanyFacts, fetchCompanyTickers } from "@/lib/integrations/sec/edgar";
-import { extractFundamentals } from "@/lib/integrations/sec/fundamentals";
-import { fetchSeries, MACRO_SERIES } from "@/lib/integrations/fred";
-import { mockDailyBars } from "@/lib/integrations/mock";
+import { fundamentalsSource, macroSources, newsSources, priceSource } from "./sources";
 import { getCurrentExperiment, getLatestUniverse, logMethodologyChange } from "@/lib/data/repo";
 
 export const BENCHMARK = "SPY";
@@ -69,29 +64,9 @@ async function upsertBars(rows: BarInsert[]) {
 }
 
 async function fetchBars(symbols: string[], start: string, end: string, adjustment: "raw" | "all"): Promise<BarInsert[]> {
-  if (!flags.hasAlpaca()) {
-    if (!flags.mocksAllowed()) throw new Error("Sin credenciales de Alpaca (y ALLOW_MOCKS no habilitado)");
-    return symbols.flatMap((s) =>
-      mockDailyBars(s, start, end).map((b) => ({ symbol: s, ...b, adjustment, vwap: null, feed: "mock", source: "MOCK", is_mock: true })),
-    );
-  }
-  const data = await getDailyBars(symbols, start, end, adjustment);
-  return Object.entries(data).flatMap(([symbol, bars]) =>
-    bars.map((b) => ({
-      symbol,
-      date: barDate(b),
-      adjustment,
-      open: b.o,
-      high: b.h,
-      low: b.l,
-      close: b.c,
-      volume: b.v ?? null,
-      vwap: b.vw ?? null,
-      feed: env().ALPACA_DATA_FEED_HISTORICAL,
-      source: "alpaca",
-      is_mock: false,
-    })),
-  );
+  const src = priceSource();
+  const bars = await src.getDailyBars(symbols, start, end, adjustment);
+  return bars.map((b) => ({ ...b, adjustment, feed: src.feed, source: src.id, is_mock: src.isMock }));
 }
 
 /**
@@ -128,7 +103,10 @@ export async function refreshPrices(through: string, opts: { fullAdjusted?: bool
 export async function refreshIdentifiers(force = false) {
   const fresh = await sql()<{ n: number }[]>`select count(*)::int as n from company_identifiers where updated_at > now() - interval '7 days'`;
   if (!force && (fresh[0]?.n ?? 0) > 400) return { updated: 0 };
-  const map = await fetchCompanyTickers();
+  const src = fundamentalsSource();
+  if (!src) return { updated: 0, skipped: "Sin fuente de fundamentales (SEC_USER_AGENT)" };
+  const ids = await src.getIdentifiers();
+  const map = new Map([...ids].map(([k, v]) => [k, { cik: v.id, title: v.name }]));
   const universe = await universeSymbols();
   const rows = universe.filter((s) => map.has(s)).map((s) => ({ symbol: s, cik: map.get(s)!.cik, sec_name: map.get(s)!.title }));
   if (rows.length)
@@ -142,7 +120,8 @@ export async function refreshIdentifiers(force = false) {
  * Sólo se inserta una fila nueva si cambió la última presentación (historial compacto).
  */
 export async function refreshFundamentals(asOf: string, priority: string[], limit: number, deadline: number) {
-  if (!flags.hasSec()) return { refreshed: 0, skipped: "SEC_USER_AGENT no configurado" };
+  const src = fundamentalsSource();
+  if (!src) return { refreshed: 0, skipped: "SEC_USER_AGENT no configurado" };
   const ids = await sql()<{ symbol: string; cik: string; last: string | null }[]>`
     select ci.symbol, ci.cik, (select max(f.fetched_at)::text from fundamentals f where f.symbol = ci.symbol) as last
     from company_identifiers ci`;
@@ -161,8 +140,7 @@ export async function refreshFundamentals(asOf: string, priority: string[], limi
   for (const [cik, symbols] of byCik) {
     if (Date.now() > deadline) break;
     try {
-      const cf = await fetchCompanyFacts(cik);
-      const data = extractFundamentals(cf, asOf);
+      const { data, sourceUrl } = await src.getFundamentals(cik, asOf);
       for (const symbol of symbols) {
         const prev = await sql()<{ id: number; latest_filed: string | null }[]>`
           select id, latest_filed from fundamentals where symbol = ${symbol} order by fetched_at desc limit 1`;
@@ -170,7 +148,7 @@ export async function refreshFundamentals(asOf: string, priority: string[], limi
           await sql()`update fundamentals set fetched_at = now() where id = ${prev[0].id}`;
         } else {
           await sql()`insert into fundamentals (symbol, cik, latest_filed, latest_period_end, data, source_url)
-            values (${symbol}, ${cik}, ${data.latestFiled}, ${data.latestPeriodEnd}, ${sql().json(data as never)}, ${companyFactsUrl(cik)})`;
+            values (${symbol}, ${cik}, ${data.latestFiled}, ${data.latestPeriodEnd}, ${sql().json(data as never)}, ${sourceUrl})`;
         }
         refreshed++;
       }
@@ -184,14 +162,12 @@ export async function refreshFundamentals(asOf: string, priority: string[], limi
 // ------------------------------------------------------------------ noticias y macro
 
 export async function refreshNews(symbols: string[], since: string, until: string) {
-  if (!flags.hasAlpaca() || !symbols.length) return { stored: 0 };
+  if (!symbols.length) return { stored: 0 };
   let stored = 0;
-  for (let i = 0; i < symbols.length; i += 25) {
-    const news = await getNews({ symbols: symbols.slice(i, i + 25), start: since, end: until, limit: 50 });
-    for (const n of news) {
+  for (const src of newsSources()) {
+    for (const n of await src.getNews(symbols, since, until)) {
       await sql()`insert into news_items (id, symbols, headline, summary, source, url, published_at)
-        values (${String(n.id)}, ${n.symbols ?? []}, ${n.headline.slice(0, 500)}, ${(n.summary ?? "").slice(0, 2000)},
-          ${n.source ?? null}, ${n.url ?? null}, ${n.created_at})
+        values (${n.id}, ${n.symbols}, ${n.headline.slice(0, 500)}, ${n.summary.slice(0, 2000)}, ${n.source}, ${n.url}, ${n.publishedAt})
         on conflict (id) do nothing`;
       stored++;
     }
@@ -200,18 +176,21 @@ export async function refreshNews(symbols: string[], since: string, until: strin
 }
 
 export async function refreshMacro() {
-  if (!flags.hasFred()) return { stored: 0, skipped: "FRED_API_KEY no configurada" };
+  const sources = macroSources();
+  if (!sources.length) return { stored: 0, skipped: "FRED_API_KEY no configurada" };
   let stored = 0;
-  for (const id of Object.keys(MACRO_SERIES)) {
-    try {
-      for (const o of await fetchSeries(id)) {
-        await sql()`insert into macro_observations (series_id, date, value, realtime_start)
-          values (${id}, ${o.date}, ${o.value}, ${o.realtime_start})
-          on conflict (series_id, date) do update set value = excluded.value, realtime_start = excluded.realtime_start, fetched_at = now()`;
-        stored++;
+  for (const src of sources) {
+    for (const id of Object.keys(src.series)) {
+      try {
+        for (const o of await src.getSeries(id)) {
+          await sql()`insert into macro_observations (series_id, date, value, realtime_start)
+            values (${id}, ${o.date}, ${o.value}, ${o.realtimeStart})
+            on conflict (series_id, date) do update set value = excluded.value, realtime_start = excluded.realtime_start, fetched_at = now()`;
+          stored++;
+        }
+      } catch (e) {
+        console.warn(`${src.id} ${id}:`, (e as Error).message);
       }
-    } catch (e) {
-      console.warn(`FRED ${id}:`, (e as Error).message);
     }
   }
   return { stored };

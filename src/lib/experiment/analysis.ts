@@ -13,6 +13,7 @@ import type { Pricing, Usage } from "@/lib/agent/pricing";
 import { evaluateProposals, type Proposal } from "@/lib/risk/engine";
 import { monthOf } from "@/lib/calendar/time";
 import { getBroker } from "@/lib/brokers";
+import { sourcesInUse } from "@/lib/intelligence/sources";
 import { replayLedger } from "@/lib/portfolio/ledger";
 import type { ExperimentConfig } from "./config";
 
@@ -192,6 +193,7 @@ async function analyze(
     data_cutoff: { prices_through: opts.cutoffDate, news_until: new Date().toISOString(), fundamentals_filed_through: opts.cutoffDate },
     trading_date: opts.tradingDate,
     run_type: opts.runType,
+    data_sources: sourcesInUse(),
     is_scheduled_rebalance: opts.isScheduledRebalance,
     universe: { as_of: universe.asOf, size: universe.members.length, source: "SSGA SPY + Select Sector SPDR holdings" },
     market,

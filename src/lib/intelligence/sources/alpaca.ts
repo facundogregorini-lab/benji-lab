@@ -1,0 +1,41 @@
+import "server-only";
+import { env, flags } from "@/lib/env";
+import { barDate, getDailyBars, getNews } from "@/lib/integrations/alpaca/data";
+import type { NewsSource, PriceSource } from "./types";
+
+export const alpacaPrices: PriceSource = {
+  id: "alpaca",
+  get feed() {
+    return env().ALPACA_DATA_FEED_HISTORICAL;
+  },
+  isMock: false,
+  isAvailable: () => flags.hasAlpaca(),
+  async getDailyBars(symbols, start, end, adjustment) {
+    const data = await getDailyBars(symbols, start, end, adjustment);
+    return Object.entries(data).flatMap(([symbol, bars]) =>
+      bars.map((b) => ({ symbol, date: barDate(b), open: b.o, high: b.h, low: b.l, close: b.c, volume: b.v ?? null, vwap: b.vw ?? null })),
+    );
+  },
+};
+
+export const alpacaNews: NewsSource = {
+  id: "alpaca-news",
+  isAvailable: () => flags.hasAlpaca(),
+  async getNews(symbols, since, until) {
+    const out = [];
+    for (let i = 0; i < symbols.length; i += 25) {
+      const news = await getNews({ symbols: symbols.slice(i, i + 25), start: since, end: until, limit: 50 });
+      for (const n of news)
+        out.push({
+          id: String(n.id),
+          symbols: n.symbols ?? [],
+          headline: n.headline,
+          summary: n.summary ?? "",
+          source: n.source ?? null,
+          url: n.url ?? null,
+          publishedAt: n.created_at,
+        });
+    }
+    return out;
+  },
+};
