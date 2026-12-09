@@ -11,7 +11,7 @@ export const alpacaPrices: PriceSource = {
   isMock: false,
   isAvailable: () => flags.hasAlpaca(),
   async getDailyBars(symbols, start, end, adjustment) {
-    const data = await getDailyBars(symbols, start, end, adjustment);
+    const data = await getDailyBars(symbols, start.length === 10 ? start + "T00:00:00Z" : start, end.length === 10 ? end + "T23:59:59Z" : end, adjustment);
     return Object.entries(data).flatMap(([symbol, bars]) =>
       bars.filter(b => barDate(b) >= start.slice(0, 10) && barDate(b) <= end.slice(0, 10)).map((b) => ({ symbol, date: barDate(b), open: b.o, high: b.h, low: b.l, close: b.c, volume: b.v ?? null, vwap: b.vw ?? null })),
     );
