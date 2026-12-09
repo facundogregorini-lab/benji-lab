@@ -183,14 +183,14 @@ export async function refreshNews(symbols: string[], since: string, until: strin
   return { stored };
 }
 
-export async function refreshMacro() {
+export async function refreshMacro(asOf?: string) {
   const sources = macroSources();
   if (!sources.length) return { stored: 0, skipped: "FRED_API_KEY no configurada" };
   let stored = 0;
   for (const src of sources) {
     for (const id of Object.keys(src.series)) {
       try {
-        for (const o of await src.getSeries(id)) {
+        for (const o of await src.getSeries(id, asOf)) {
           await sql()`insert into macro_observations (series_id, date, value, realtime_start)
             values (${id}, ${o.date}, ${o.value}, ${o.realtimeStart})
             on conflict (series_id, date) do update set value = excluded.value, realtime_start = excluded.realtime_start, fetched_at = now()`;
