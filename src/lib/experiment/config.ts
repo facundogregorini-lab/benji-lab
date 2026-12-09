@@ -34,6 +34,7 @@ export const agentProfileSchema = z.object({
   analysis_frequency: z.enum(["daily","weekly_only"]),
   rebalance_frequency: z.enum(["weekly","biweekly","monthly"]),
   max_run_cost_usd: z.number().min(.01).max(2.5).default(1),
+  monthly_limit_usd: z.number().min(.01).max(30).default(10),
   account_slot: z.number().int().min(2).max(4).optional(),
   account_fingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   status: z.enum(["draft","active"]),
@@ -42,6 +43,7 @@ export type AgentProfile = z.infer<typeof agentProfileSchema>;
 
 export const experimentConfigSchema = z.object({
   agent_profiles: z.array(agentProfileSchema).max(12).default([]),
+  primary_account_fingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   agent_enabled: z.boolean().default(true),
   kill_switch: z.boolean().default(false),
   execution_mode: z.enum(["dry_run", "paper"]).default("dry_run"),
@@ -74,6 +76,12 @@ export const experimentConfigSchema = z.object({
       candidates_weekly: 35,
     }),
   simulated_commission_bps: z.number().min(0).max(100).default(0),
+}).superRefine((c,ctx)=>{
+ const active=c.agent_profiles.filter(a=>a.status==="active");
+ for(const key of ["id","name","account_slot","account_fingerprint"] as const){
+ const values=active.map(a=>a[key]);if(new Set(values).size!==values.length)ctx.addIssue({code:"custom",message:"Duplicate active agent "+key,path:["agent_profiles"]});
+ }
+ if(active.some(a=>a.account_fingerprint===c.primary_account_fingerprint))ctx.addIssue({code:"custom",message:"Primary account reused",path:["agent_profiles"]});
 });
 
 export type RiskConfig = z.infer<typeof riskConfigSchema>;
