@@ -6,6 +6,7 @@ import { isFirstTradingDayOfMonth, isRebalanceDay, previousTradingDay } from "@/
 import { addDays, monthOf, nyDate, nyMinutes, parseHHMM } from "@/lib/calendar/time";
 import { getConfig, getCurrentExperiment, getLedger, getParticipants } from "@/lib/data/repo";
 import { refreshFundamentals, refreshIdentifiers, refreshMacro, refreshNews, refreshPrices, refreshUniverse } from "@/lib/intelligence/refresh";
+import { captureRalliesResearch, captureRalliesBenchmark } from "@/lib/intelligence/sources/rallies";
 import { buildScreen } from "@/lib/intelligence/context";
 import { selectCandidates } from "@/lib/intelligence/screen";
 import { runAnalysis } from "@/lib/experiment/analysis";
@@ -81,7 +82,8 @@ export async function runJob(job: JobName, ctx: JobContext) {
         const cands = selectCandidates(rows, 40, new Set(held)).map((r) => r.symbol);
         const fundamentals = await refreshFundamentals(cutoff, [...held, ...cands], 60, ctx.deadline - 60_000);
         const news = await refreshNews([...held, ...cands.slice(0, 25)], `${addDays(cutoff, -3)}T00:00:00Z`, new Date().toISOString());
-        return { universe, prices, ids, macro, fundamentals, news };
+        const ralliesResearch = await captureRalliesResearch(cands, ctx.today, ctx.deadline - 10_000);
+        return { universe, prices, ids, macro, fundamentals, news, ralliesResearch };
       });
 
     case "analyze": {
@@ -119,7 +121,8 @@ export async function runJob(job: JobName, ctx: JobContext) {
         const dividends = await syncDividends(addDays(ctx.today, -10));
         const snapshots = await recordSnapshots(ctx.today);
         const reconciliation = await reconcile();
-        return { prices, dividends, snapshots, reconciliation };
+        const ralliesBenchmark = Date.now() + 10_000 < ctx.deadline ? await captureRalliesBenchmark(ctx.today) : { skipped: "deadline" };
+        return { prices, dividends, snapshots, reconciliation, ralliesBenchmark };
       });
 
     case "monthly":
