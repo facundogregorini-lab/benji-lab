@@ -169,6 +169,7 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
     is_scheduled_rebalance: opts.isScheduledRebalance,
     mock_agent: useMockAgent,
     mandate:profile?.mandate??null,
+    risk_profile:profile?.risk_profile??null,
     strategy_id:profile?.id??"ai-main",
     account_slot:profile?.account_slot??1,
     committee_enabled: weekly && !useMockAgent && env().AI_COMMITTEE_ENABLED === "true",
@@ -269,7 +270,7 @@ async function analyze(
     if (!check.ok) throw new Error(`Modelo '${config.model}' no disponible en la cuenta de OpenAI: ${check.error}`);
     const r = await runInvestmentAgent({
       model: config.model,
-      instructions: systemPrompt({ runType: opts.runType, isScheduledRebalance: opts.isScheduledRebalance, limits, riskModes:{position:config.risk.position_limit_mode,sector:config.risk.sector_limit_mode,count:config.risk.count_limit_mode}, mandate:profileFor(ai,config)?.mandate }),
+      instructions: systemPrompt({ runType: opts.runType, isScheduledRebalance: opts.isScheduledRebalance, limits, riskModes:{position:config.risk.position_limit_mode,sector:config.risk.sector_limit_mode,count:config.risk.count_limit_mode}, mandate:profileFor(ai,config)?.risk_profile ? ({"conservative":"Perfil conservador: priorizá preservación de capital, diversificación y menor volatilidad.","moderate":"Perfil moderado: equilibrá crecimiento, diversificación y riesgo de pérdida.","aggressive":"Perfil arriesgado: aceptá mayor volatilidad buscando crecimiento, sin incumplir límites de riesgo."}[profileFor(ai,config)!.risk_profile!] + "\n" + profileFor(ai,config)!.mandate) : profileFor(ai,config)?.mandate }),
       input: `Datos disponibles (JSON). Fecha de corte: ${opts.cutoffDate}.\n${inputJson}`,
       reasoningEffort: f.agentConfig.reasoning_effort as never,
       maxToolCalls: f.agentConfig.max_tool_calls,
