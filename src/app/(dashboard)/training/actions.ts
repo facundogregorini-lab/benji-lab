@@ -1,6 +1,7 @@
 "use server";
 import {requireBetaOwner} from "@/lib/auth/beta";
-import {sql} from "@/lib/db";
+import {sql,logError} from "@/lib/db";
+import {runTraining} from "@/lib/experiment/training";
 import {revalidatePath} from "next/cache";
 export async function setTrainingEnabled(fd:FormData){
  await requireBetaOwner();
@@ -14,4 +15,24 @@ export async function reviewLearning(fd:FormData){
  if(!/^[a-f0-9-]{36}$/i.test(id)||(status!=="reviewed"&&status!=="rejected"))throw Error("Invalid review");
  await sql()`update training_learnings set status=${status} where id=${id}::uuid and status='candidate'`;
  revalidatePath("/training");
+}
+export async function runTrainingNow(_previous:{message:string;ok:boolean}, _formData:FormData):Promise<{message:string;ok:boolean}>{
+ await requireBetaOwner();
+ if(process.env.VERCEL_ENV!=="production")return {message:"Disponible únicamente en producción.",ok:false};
+ try{
+  const result=await runTraining(new Date(),{trigger:"manual"});
+  revalidatePath("/training");
+  if(result.status==="skipped"){
+   const reasons:Record<string,string>={"paused":"El Training Lab está pausado.","operational job active":"Hay un proceso operativo activo; intentá de nuevo cuando termine.","training running":"Ya hay un entrenamiento en curso.","no data":"No hay precios de sesiones cerradas disponibles.","production priority":"Prioridad de producción."};
+   return {message:reasons[result.reason??""]??"No se inició el entrenamiento.",ok:false};
+  }
+  const labels:Record<string,string>={completed:"completado",unchanged:"ya evaluado",failed:"falló"};
+  const summary=Object.entries(result.results??{}).map(([key,value])=>(key==="ed"?"Ed":key==="john"?"John Diario":key)+": "+(labels[value]??value)).join(" · ");
+  const failed=Object.values(result.results??{}).includes("failed");
+  return {message:(result.status==="partial"?"Ejecución parcial: ":"")+(summary||"Sin nuevos resultados.")+(failed?". Revisá los detalles del historial.":""),ok:result.status==="finished"&&!failed};
+ }catch(e){
+  await logError("training-manual",e,{trigger:"manual"}).catch(()=>{});
+  revalidatePath("/training");
+  return {message:"No se pudo completar el entrenamiento. Revisá el historial e intentá nuevamente.",ok:false};
+ }
 }
