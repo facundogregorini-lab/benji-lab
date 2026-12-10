@@ -5,15 +5,17 @@ import { Nav } from "@/components/layout/nav";
 import { signOut } from "@/app/login/actions";
 import { ChartNoAxesCombined, LogOut } from "lucide-react";
 import Link from "next/link";
+import type { Metadata } from "next";
+export const metadata:Metadata={robots:{index:false,follow:false}};
 
-export default async function DashboardLayout({children}:LayoutProps<"/">){
+export default async function DashboardLayout({children}:{children:React.ReactNode}){
  const viewer=await requireAdmin();
  const exp=flags.hasDatabase()?await getCurrentExperiment().catch(()=>null):null;
  const cfg=exp?(await getConfig(exp.id)).config:null;
  const killed=flags.hardKillSwitch()||cfg?.kill_switch;
  return <div className="mx-auto min-h-dvh max-w-[1600px] md:flex">
  <aside className="sticky top-0 z-40 flex items-center justify-between gap-3 border-b border-border bg-bg/95 px-4 py-3 backdrop-blur-xl md:h-dvh md:w-64 md:shrink-0 md:flex-col md:items-stretch md:justify-start md:border-b-0 md:border-r md:p-5">
- <Link href="/" className="flex items-center gap-3"><span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-accent/15 text-accent"><ChartNoAxesCombined size={24}/></span><span><span className="block text-lg font-bold tracking-tight">Benji</span></span></Link>
+ <Link href="/dashboard" className="flex items-center gap-3"><span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-accent/15 text-accent"><ChartNoAxesCombined size={24}/></span><span><span className="block text-lg font-bold tracking-tight">Benji</span></span></Link>
  <div className="flex items-center gap-2 md:hidden"><span className="rounded-full border border-pos/25 bg-pos/10 px-3 py-1.5 text-xs font-medium text-pos">Paper</span>{!viewer.devBypass&&<form action={signOut}><button aria-label="Cerrar sesión" className="grid h-11 w-11 place-items-center rounded-xl text-muted"><LogOut size={19}/></button></form>}</div>
  <Nav/>
  <div className="mt-auto hidden rounded-2xl border border-border bg-panel p-4 md:block">
