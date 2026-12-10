@@ -5,7 +5,7 @@ import { useState } from "react";
 import { LayoutDashboard, Wallet, Brain, ArrowLeftRight, BookOpen, ClipboardList, Settings, Menu, X } from "lucide-react";
 import { cn } from "@/components/ui";
 const LINKS = [
- {href:"/",label:"Resumen",icon:LayoutDashboard},
+ {href:"/dashboard",label:"Resumen",icon:LayoutDashboard},
  {href:"/portfolio",label:"Cartera",icon:Wallet},
  {href:"/intelligence",label:"Análisis",icon:Brain},
  {href:"/transactions",label:"Órdenes",icon:ArrowLeftRight},
@@ -16,7 +16,7 @@ const LINKS = [
 export function Nav(){
  const path=usePathname();
  const [more,setMore]=useState(false);
- const active=(href:string)=>href==="/"?path==="/":path.startsWith(href);
+ const active=(href:string)=>href==="/dashboard"?path==="/dashboard":path.startsWith(href);
  return <>
  <nav className="hidden space-y-1 md:block" aria-label="Secciones">
  {LINKS.map(({href,label,icon:Icon})=><Link key={href} href={href} aria-current={active(href)?"page":undefined} className={cn("flex min-h-12 items-center gap-3 rounded-xl px-3 text-[15px] font-medium transition-colors",active(href)?"bg-accent/15 text-accent":"text-muted hover:bg-panel-2 hover:text-fg")}><Icon size={20}/>{label}</Link>)}
