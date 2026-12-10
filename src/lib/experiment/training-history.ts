@@ -45,7 +45,7 @@ export async function runLongHistory(maxChunks=4){
  const dailyKey="2016-01_to_2026-12-10", dailyDataset="spy_daily_10y_v1",hourDataset="spy_15m_10y_v1",results:Record<string,unknown>={};
  try{
   const existing=await sql()<{payload:Bar[]}[]>`select payload from training_history_chunks where dataset=${dailyDataset} and chunk_key=${dailyKey}`;
-  const cutoff=new Date(HISTORY_END+"T23:59:00Z");
+  const cutoff=new Date(Math.min(Date.now()-20*60_000,Date.parse(HISTORY_END+"T23:59:00Z")));
   const daily=existing[0]?.payload??await dailyHistory(HISTORY_START,cutoff);
   const expected=await tradingDays(HISTORY_START,HISTORY_END),actual=new Set(daily.map(b=>b.t.slice(0,10)));
   if(expected.some(s=>!actual.has(s.date))||daily.length!==expected.length)throw Error("Daily history incomplete");
@@ -62,7 +62,7 @@ export async function runLongHistory(maxChunks=4){
    const key=task.chunk_key,start=key+"-01",next=new Date(Date.UTC(Number(key.slice(0,4)),Number(key.slice(5,7)),1)).toISOString().slice(0,10),end=next>HISTORY_END?HISTORY_END:addDays(next,-1);
    try{
     const sessions=await tradingDays(start,end),byDate=new Map(sessions.map(s=>[s.date,s]));
-    const raw=await intradayHistory(start,new Date(next>HISTORY_END?HISTORY_END+"T23:59:00Z":next+"T00:00:00Z"));
+    const raw=await intradayHistory(start,new Date(Math.min(cutoff.getTime(),Date.parse(next>HISTORY_END?HISTORY_END+"T23:59:00Z":next+"T00:00:00Z"))));
     const bars=validBars(raw).filter(b=>{const d=new Date(b.t),s=byDate.get(nyDate(d));if(!s)return false;const m=nyMinutes(d),o=parseHHMM(s.open);return m>=o&&m+15<=parseHHMM(s.close)&&(m-o)%15===0;});
     const counts=new Map<string,number>();for(const b of bars){const date=nyDate(new Date(b.t));counts.set(date,(counts.get(date)??0)+1);}
     for(const s of sessions)if(counts.get(s.date)!==Math.floor((parseHHMM(s.close)-parseHHMM(s.open))/15))throw Error("Incomplete session "+s.date);
