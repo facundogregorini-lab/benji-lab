@@ -28,6 +28,10 @@
     {
       "path": "/api/cron/technical",
       "schedule": "7,22,37,52 13-22 * * 1-5"
+    },
+    {
+      "path": "/api/cron/benchy",
+      "schedule": "20 23 * * *"
     }
   ]
 }
