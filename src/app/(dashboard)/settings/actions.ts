@@ -124,6 +124,7 @@ export async function saveAgentProfileAction(_: ActionState, fd: FormData): Prom
     if(existing?.status==="active") throw Error("El mandato activo es inmutable; creá una nueva estrategia para conservar la comparabilidad");
     if(!existing&&config.agent_profiles.length>=12) throw Error("Máximo de 12 estrategias en borrador");
     const profile=agentProfileSchema.parse({
+      ...existing,
       id:existing?.id??randomUUID(),
       name:String(fd.get("name")??""),
       model:existing?.model??config.model,
