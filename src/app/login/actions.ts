@@ -26,10 +26,10 @@ export async function verifyOtp(formData: FormData) {
     success = !error && Boolean(data);
   } catch { /* fail closed */ }
   if (!success) redirect("/login?sent=1&error=otp");
-  redirect("/");
+  redirect("/dashboard");
 }
 
 export async function signOut() {
   if (flags.hasNeonAuth()) await neonAuth().signOut();
-  redirect("/login");
+  redirect("/");
 }
