@@ -18,16 +18,26 @@ export async function dailyHistory(start:string,cutoff:Date){
  const closed=bars.filter(b=>{const d=session.get(nyDate(new Date(b.t)));return !!d&&(d.date<nyDate(cutoff)||(d.date===nyDate(cutoff)&&nyMinutes(cutoff)>=parseHHMM(d.close)));});
  return closed.map(b=>({...b,t:nyDate(new Date(b.t))+"T00:00:00Z"}));
 }
-export async function technicalHistory(frequency:Frequency,now=new Date()){
- // SIP is delayed on the Basic plan; require an extra minute after each fully closed candle.
- const cutoff=new Date(now.getTime()-16*60000);
- const today=nyDate(now),days=await tradingDays(addDays(today,-550),today);
- const session=days.find(d=>d.date===today);if(!session)return null;
+export async function technicalWindow(frequency:Frequency,now=new Date()){
+ const cutoff=new Date(now.getTime()-16*60000),today=nyDate(now);
+ const [session]=await tradingDays(today,today);
+ if(!session)return null;
  const open=parseHHMM(session.open),close=parseHHMM(session.close),mins=nyMinutes(now);
- if(frequency==="daily"?(mins<close+16||mins>close+65):(mins<open+31||mins>close+65))return null;
+ if(mins>close+65)return null;
+ const duration=frequency==="hourly"?60:15;
+ const slots=Math.floor((Math.min(mins-16,close)-open)/duration);
+ const endMinutes=frequency==="daily"?close:open+slots*duration;
+ if(frequency==="daily"?mins<close+16:slots<1)return null;
+ const barEnd=new Date(now.getTime()-(mins-endMinutes)*60000-now.getSeconds()*1000-now.getMilliseconds()).toISOString();
+ return {cutoff,today,session,barEnd,isFinal:frequency==="daily"||slots===Math.floor((close-open)/duration)};
+}
+export async function technicalHistory(frequency:Frequency,now=new Date()){
+ const window=await technicalWindow(frequency,now);if(!window)return null;
+ const {cutoff,today,barEnd}=window;
+ const days=await tradingDays(addDays(today,-550),today);
  const daily=await dailyHistory(addDays(today,-550),cutoff);
  const lastDaily=daily.at(-1);if(!lastDaily||daily.length<200)throw Error("Historial diario insuficiente");
- if(frequency==="daily"){if(lastDaily.t.slice(0,10)!==today)throw Error("Cierre diario aún no disponible");return {daily,bars:daily,barEnd:today+"T"+session.close+":00"+(new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",timeZoneName:"shortOffset"}).format(now).includes("GMT-4")?"-04:00":"-05:00"),feed:"SIP retrasado ≥15 min"};}
+ if(frequency==="daily"){if(lastDaily.t.slice(0,10)!==today)throw Error("Cierre diario aún no disponible");return {daily,bars:daily,barEnd,feed:"SIP retrasado ≥15 min"};}
  const start=addDays(today,-100);
  const sessions=new Map(days.filter(d=>d.date>=start).map(d=>[d.date,d]));
  const raw=await fetchBars("15Min",start,cutoff.toISOString());
@@ -40,9 +50,9 @@ export async function technicalHistory(frequency:Frequency,now=new Date()){
  }
  const last=bars.at(-1);if(!last||bars.length<200||nyDate(new Date(last.t))!==today)return null;
  const end=new Date(Date.parse(last.t)+(frequency==="hourly"?60:15)*60000);
- if(cutoff.getTime()-end.getTime()>(frequency==="hourly"?75:20)*60000)throw Error("Velas desactualizadas");
+ if(end.toISOString()!==barEnd)throw Error("Última vela completa aún no disponible");
  const priorDay=days.filter(d=>d.date<today).at(-1)?.date;
  const actualDay=lastDaily.t.slice(0,10);
  if(actualDay!==today&&actualDay!==priorDay)throw Error("Contexto diario desactualizado");
- return {daily,bars,barEnd:end.toISOString(),feed:"SIP retrasado ≥15 min"};
+ return {daily,bars,barEnd,feed:"SIP retrasado ≥15 min"};
 }
