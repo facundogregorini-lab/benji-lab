@@ -36,6 +36,18 @@
     {
       "path": "/api/cron/hybrid",
       "schedule": "55 13,14,16 * * 1-5"
+    },
+    {
+      "path": "/api/cron/ed",
+      "schedule": "40 12 * * 1-5"
+    },
+    {
+      "path": "/api/cron/ed",
+      "schedule": "15 13,14 * * 1-5"
+    },
+    {
+      "path": "/api/cron/ed",
+      "schedule": "5 23 * * 1-5"
     }
   ]
 }
