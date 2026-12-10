@@ -4,6 +4,7 @@ import {sql} from "@/lib/db";
 import {alpacaData} from "@/lib/integrations/alpaca/client";
 import {barDate,type Bar} from "@/lib/integrations/alpaca/data";
 import {env} from "@/lib/env";
+import {HttpError} from "@/lib/http";
 import {fetchCompanyTickers,fetchCompanyFacts} from "@/lib/integrations/sec/edgar";
 import {extractFundamentals} from "@/lib/integrations/sec/fundamentals";
 import {tradingDays} from "@/lib/calendar/market";
@@ -26,7 +27,11 @@ async function save(t:Task,payload:unknown,observations:number,source:string){
   await tx`update training_history_tasks set status='completed',attempts=attempts+1,error=null,updated_at=now() where dataset=${t.dataset} and chunk_key=${t.chunk_key}`;
  });
 }
-async function fail(t:Task,e:unknown){await sql()`update training_history_tasks set status='failed',attempts=attempts+1,error=${String(e).slice(0,500)},updated_at=now() where dataset=${t.dataset} and chunk_key=${t.chunk_key}`;}
+async function fail(t:Task,e:unknown){
+ if((t.dataset===SEC||t.dataset==="sp500_sec_first_frame_v1")&&e instanceof HttpError&&e.status===404){
+  await sql()`update training_history_tasks set status='unavailable',attempts=attempts+1,error='SEC companyfacts HTTP 404; no XBRL data returned; not imputed',updated_at=now() where chunk_key=${t.chunk_key} and dataset in (${SEC},'sp500_sec_first_frame_v1') and status<>'completed'`;return;
+ }
+ await sql()`update training_history_tasks set status='failed',attempts=attempts+1,error=${String(e).slice(0,500)},updated_at=now() where dataset=${t.dataset} and chunk_key=${t.chunk_key}`;}
 async function prices(symbols:string[],start:string,end:string,adjustment:"all"|"raw"){
  const rows:{symbol:string;date:string;open:number;close:number;volume:number}[]=[];
  const seen=new Set<string>();let token:string|undefined;
@@ -43,7 +48,7 @@ async function prices(symbols:string[],start:string,end:string,adjustment:"all"|
  throw Error("Pagination bound exceeded");
 }
 export async function runUniverseHistory(maxPrice=6,maxSec=10){
- if(!Number.isInteger(maxPrice)||maxPrice<0||maxPrice>24||!Number.isInteger(maxSec)||maxSec<0||maxSec>40)throw Error("Invalid task budget");
+ if(!Number.isInteger(maxPrice)||maxPrice<0||maxPrice>96||!Number.isInteger(maxSec)||maxSec<0||maxSec>160)throw Error("Invalid task budget");
  if(!await ready())return {status:"skipped",reason:"Operational priority or paused"};
  const token=randomUUID(),lock=await sql()`insert into data_cache(key,value,source,expires_at) values('lock:training-lab',${sql().json({token})},'training-lock',now()+interval '10 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
  if(!lock.length)return {status:"skipped",reason:"Training already running"};
@@ -59,36 +64,37 @@ export async function runUniverseHistory(maxPrice=6,maxSec=10){
   const historical=await sql()<{symbol:string;cik:string}[]>`select distinct e->>'symbol' as symbol,e->>'cik' as cik from training_history_chunks cross join lateral jsonb_array_elements(payload) e where dataset='sp500_identity_sec345_v1'`;
   const mapped=[...new Map([...(ids[0]?.payload??[]),...historical].map(x=>[x.symbol+"|"+x.cik,x])).values()];
   if(mapped.length)await seed(SEC,[...new Set(mapped.map(x=>x.cik))]);
-  const tasks=await sql()<Task[]>`select dataset,chunk_key from training_history_tasks where dataset=${PRICE} and status<>'completed' and attempts<3 order by attempts,chunk_key limit ${maxPrice}`;
-  for(const t of tasks){
+  const tasks=await sql()<Task[]>`select dataset,chunk_key from training_history_tasks where dataset=${PRICE} and status not in ('completed','unavailable') and attempts<3 order by attempts,chunk_key limit ${maxPrice}`;
+  for(let i=0;i<tasks.length;i+=4){
    if(Date.now()-started>150_000||!await ready())break;
-   try{
+   await Promise.all(tasks.slice(i,i+4).map(async t=>{try{
     const [year,index]=t.chunk_key.split(":");const symbols=universe.slice(Number(index)*25,Number(index)*25+25),start=year+"-01-01",end=year==="2026"?END:year+"-12-31";
     const a=await prices(symbols,start,end,"all"),b=await prices(symbols,start,end,"raw");const adjusted=a.rows,raw=b.rows;
     const coverage=symbols.map(symbol=>({symbol,adjusted:adjusted.filter(b=>b.symbol===symbol).length,raw:raw.filter(b=>b.symbol===symbol).length}));
     // A completed fetch is not proof of complete data; missing symbols are explicit.
     await save(t,{symbols,start,end,adjusted,raw,coverage,asof:"-",rejected:{adjusted:a.rejected,raw:b.rejected}},adjusted.length+raw.length,"Alpaca SIP raw and adjusted; literal historical ticker, asof=-");
-   }catch(e){await fail(t,e);}
+   }catch(e){await fail(t,e);}}));
   }
   if(maxSec&&mapped.length&&env().SEC_USER_AGENT&&await ready()){
    const calendar=await tradingDays("2016-12-01",END);
    const signalDates=["2016-12-07",...calendar.filter((d,i)=>i+1<calendar.length&&d.date.slice(0,7)!==calendar[i+1].date.slice(0,7)).map(d=>d.date)];
    // Earlier archived frames omitted the first December 2016 rebalance; preserve originals and fill that missing frame separately.
    await sql()`insert into training_history_tasks(dataset,chunk_key,status) select 'sp500_sec_first_frame_v1',unnest(${[...new Set(mapped.map(x=>x.cik))]}::text[]),'pending' on conflict do nothing`;
-   const tasks=await sql()<Task[]>`select dataset,chunk_key from training_history_tasks where dataset=${SEC} and status<>'completed' and attempts<3 order by attempts,chunk_key limit ${maxSec}`;
-   for(const t of tasks){
+   await sql()`update training_history_tasks f set status='unavailable',error=s.error,updated_at=now() from training_history_tasks s where s.dataset=${SEC} and s.status='unavailable' and f.dataset='sp500_sec_first_frame_v1' and f.chunk_key=s.chunk_key and f.status<>'completed'`;
+   const tasks=await sql()<Task[]>`select dataset,chunk_key from training_history_tasks where dataset=${SEC} and status not in ('completed','unavailable') and attempts<3 order by attempts,chunk_key limit ${maxSec}`;
+   for(let i=0;i<tasks.length;i+=8){
     if(Date.now()-started>220_000||!await ready())break;
-    try{
+    await Promise.all(tasks.slice(i,i+8).map(async t=>{try{
      const facts=await fetchCompanyFacts(t.chunk_key);if(String(facts.cik).padStart(10,"0")!==t.chunk_key)throw Error("CIK mismatch");
      // Conservative previous-day cutoff avoids using filings on the signal day itself.
      const frames=signalDates.map(signalDate=>{const f=extractFundamentals(facts,addDays(signalDate,-1));return {signalDate,latestFiled:f.latestFiled,latestPeriodEnd:f.latestPeriodEnd,derived:f.derived,ttm:f.ttm,balance:f.balance};});
      await save(t,{cik:t.chunk_key,symbols:mapped.filter(x=>x.cik===t.chunk_key).map(x=>x.symbol),frames},frames.length,"SEC EDGAR filed-date reconstruction; ticker identity evidence stored separately");
      await save({dataset:"sp500_sec_first_frame_v1",chunk_key:t.chunk_key},{cik:t.chunk_key,frame:frames[0]},1,"SEC EDGAR filed-date reconstruction, first signal");
-    }catch(e){await fail(t,e);}
+    }catch(e){await fail(t,e);}}));
    }
   }
   if(maxSec&&await ready()&&Date.now()-started<200000){
-   const missing=await sql()<Task[]>`select t.dataset,t.chunk_key from training_history_tasks t join training_history_chunks c on c.dataset=${SEC} and c.chunk_key=t.chunk_key where t.dataset='sp500_sec_first_frame_v1' and t.status<>'completed' and t.attempts<3 order by t.chunk_key limit ${maxSec}`;
+   const missing=await sql()<Task[]>`select t.dataset,t.chunk_key from training_history_tasks t join training_history_chunks c on c.dataset=${SEC} and c.chunk_key=t.chunk_key where t.dataset='sp500_sec_first_frame_v1' and t.status not in ('completed','unavailable') and t.attempts<3 order by t.chunk_key limit ${maxSec}`;
    for(const t of missing){
     if(Date.now()-started>220000||!await ready())break;
     try{const facts=await fetchCompanyFacts(t.chunk_key);if(String(facts.cik).padStart(10,"0")!==t.chunk_key)throw Error("CIK mismatch");const f=extractFundamentals(facts,"2016-12-06");await save(t,{cik:t.chunk_key,frame:{signalDate:"2016-12-07",latestFiled:f.latestFiled,latestPeriodEnd:f.latestPeriodEnd,derived:f.derived,ttm:f.ttm,balance:f.balance}},1,"SEC EDGAR filed-date reconstruction, first signal");}catch(e){await fail(t,e);}
