@@ -2,7 +2,9 @@ import "server-only";
 import {randomUUID} from "node:crypto";
 import {sql,logError} from "@/lib/db";
 import {nyParts,addDays} from "@/lib/calendar/time";
-import {dailyHistory} from "@/lib/technical/data";
+import {dailyHistory,intradayHistory} from "@/lib/technical/data";
+import {hourlyBacktest} from "@/lib/technical/hourly-backtest";
+import {tradingDays} from "@/lib/calendar/market";
 import {backtest} from "@/lib/technical/indicators";
 
 export async function trainingAuditSummary(){
@@ -53,6 +55,21 @@ export async function runTraining(now=new Date(), options:{trigger?:"cron"|"manu
     await tx`insert into training_learnings(run_id,finding,evidence) select id,'John Diario: revisar retorno y drawdown frente a controles',result-'points' from training_runs where id=${john} on conflict do nothing`;
    });results.john="completed";
   }catch(e){await fail(john,e);results.john="failed";}}else results.john="unchanged";
+  const [ready]=await sql()< {busy:boolean;enabled:boolean}[]>`select exists(select 1 from data_cache where key like 'lock:%' and key<>'lock:training-lab' and expires_at>now()) or exists(select 1 from job_runs where status='running' and started_at>now()-interval '20 minutes') as busy,(select enabled from training_settings where id) as enabled`;
+  if(ready?.busy||!ready?.enabled)return {status:"partial",results};
+  const hourly=await claim("john_hourly","john-hourly-fixed-2025-v1",row.d);
+  if(hourly){try{
+   const end=new Date(Math.min(now.getTime(),Date.parse(row.d+"T23:59:00Z")));
+   const start="2025-12-01",warmup=addDays(start,-120);
+   const [daily,raw,sessions]=await Promise.all([dailyHistory("2024-01-01",end),intradayHistory(warmup,end),tradingDays(warmup,row.d)]);
+   if(daily.at(-1)?.t.slice(0,10)!==row.d)throw Error("Daily history incomplete at cutoff");
+   const result=hourlyBacktest(raw,daily,sessions,start,10);
+   if(result.end!==row.d)throw Error("Intraday history incomplete at cutoff");
+   await sql().begin(async tx=>{
+    await tx`update training_runs set result=${sql().json(result)},status='completed',finished_at=now() where id=${hourly}`;
+    await tx`insert into training_learnings(run_id,finding,evidence) select id,'John Intradiario: revisar resultado neto y latencia frente a controles',result-'points' from training_runs where id=${hourly} on conflict do nothing`;
+   });results.hourly="completed";
+  }catch(e){await fail(hourly,e);results.hourly="failed";}}else results.hourly="unchanged";
   return {status:"finished",cutoff:row.d,results,aiCostUsd:0};
  }finally{await sql()`update data_cache set expires_at=now() where key='lock:training-lab' and value->>'token'=${token}`;}
 }
