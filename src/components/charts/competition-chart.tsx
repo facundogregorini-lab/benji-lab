@@ -57,18 +57,21 @@ export function CompetitionChart({ points, series }: { points: Record<string, nu
 
   return (
     <div>
-      <div className="mb-3 flex flex-wrap items-center gap-2">
+            <div role="group" aria-label="Período del rendimiento" className="mb-3 flex items-center justify-between gap-1">
+        {RANGES.map(r=><button key={r.id} type="button" onClick={()=>setRange(r.id)} aria-pressed={range===r.id} className={`min-h-9 rounded-full border px-2 text-xs sm:px-3 sm:text-sm font-medium ${range===r.id?"border-border-strong bg-panel-2 text-fg":"border-border text-muted hover:text-fg"}`}>{r.id==="Todo"?"Histórico":r.id}</button>)}
+      </div>
+      <div className="mb-2 grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
         {series.map(s => {
           const v = finals.find(f => f.key === s.key)?.v;
           const enabled = !hidden.includes(s.key);
-          return <button key={s.key} type="button" aria-pressed={enabled} onClick={() => setHidden(h => enabled ? h.length < series.length - 1 ? [...h, s.key] : h : h.filter(k => k !== s.key))} className={`flex min-h-12 items-center gap-2 rounded-xl border px-3 py-2 text-left text-sm ${enabled?"border-border-strong bg-panel-2":"border-border opacity-50"}`}>
+          return <button key={s.key} type="button" aria-pressed={enabled} onClick={() => setHidden(h => enabled ? h.length < series.length - 1 ? [...h, s.key] : h : h.filter(k => k !== s.key))} className={`flex min-h-10 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left text-xs sm:text-sm ${enabled?"border-border-strong bg-panel-2":"border-border opacity-50"}`}>
             <span className="h-3 w-3 shrink-0 rounded-full" style={{background:s.color}}/>
-            <span><span className="block font-medium">{s.name}</span>{s.model && <span className="block text-xs text-muted">{s.model}</span>}</span>
+            <span><span className="block font-medium leading-tight">{s.name}</span></span>
             <span className="ml-1 tabular font-semibold" style={{color:s.color}}>{pct(v)}</span>
           </button>;
         })}
       </div>
-      <div className="h-[300px] w-full sm:h-[370px]">
+      {data.length<2?<div className="flex h-[190px] items-center justify-center rounded-lg border border-dashed border-border text-center text-xs text-muted sm:h-[300px]"><div><p className="font-medium text-fg">Esperando primeras valuaciones</p><p className="mt-1">El rendimiento aparecerá aquí al registrarse.</p></div></div>:<div className="h-[205px] w-full sm:h-[370px]">
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={data} margin={{ top: 18, right: 72, bottom: 4, left: 0 }}>
             <CartesianGrid stroke="#23252a" vertical={false} />
@@ -122,11 +125,8 @@ export function CompetitionChart({ points, series }: { points: Record<string, nu
             <EndPills items={finals} />
           </LineChart>
         </ResponsiveContainer>
-      </div>
-      <p className="mt-2 text-xs text-muted">Cada estrategia acumula rendimiento desde su inicio. El índice muestra su propia fecha de inicio; la comparación individual usa la ventana de cada agente.</p>
-      <div role="group" aria-label="Período del rendimiento" className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
-        {RANGES.map(r=><button key={r.id} type="button" onClick={()=>setRange(r.id)} aria-pressed={range===r.id} className={`min-h-11 rounded-full border px-3 text-sm font-medium ${range===r.id?"border-border-strong bg-panel-2 text-fg":"border-border text-muted hover:text-fg"}`}>{r.id}</button>)}
-      </div>
+      </div>}
+
     </div>
   );
 }
