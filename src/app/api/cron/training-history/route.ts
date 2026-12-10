@@ -17,7 +17,7 @@ export async function GET(req:Request){
  try{
   // Alternate tasks by hour to keep each serverless invocation bounded; no paid model calls.
   const h=new Date().getUTCHours();
-  const result=h===3||h===6?await runLongHistory(24):h===4||h===7?await runIdentityHistory(8):h===9?await runDecadeReplay():await runUniverseHistory(24,40);
+  const result=h===3||h===6?await runLongHistory(24):h===4||h===7?await runIdentityHistory(8):h===9?await runDecadeReplay():await runUniverseHistory(72,120);
   return NextResponse.json({ok:true,result});
  }catch{return NextResponse.json({ok:false,error:"History acquisition failed; see task journal"},{status:500});}
 }
