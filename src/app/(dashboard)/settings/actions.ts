@@ -77,6 +77,9 @@ export async function saveSettingsAction(_: ActionState, fd: FormData): Promise<
       rebalance_frequency: String(fd.get("rebalance_frequency")),
       risk: {
         ...config.risk,
+        position_limit_mode:String(fd.get("position_limit_mode")??config.risk.position_limit_mode??"fixed"),
+        sector_limit_mode:String(fd.get("sector_limit_mode")??config.risk.sector_limit_mode??"fixed"),
+        count_limit_mode:String(fd.get("count_limit_mode")??config.risk.count_limit_mode??"fixed"),
         max_position_weight: pct(fd, "max_position_weight"),
         max_sector_weight: pct(fd, "max_sector_weight"),
         max_positions: num(fd, "max_positions"),
@@ -122,7 +125,7 @@ export async function saveAgentProfileAction(_: ActionState, fd: FormData): Prom
       name:String(fd.get("name")??""),
       model:String(fd.get("model")??""),
       mandate:String(fd.get("mandate")??""),
-      risk:{...config.risk,max_position_weight:pct(fd,"max_position_weight"),max_sector_weight:pct(fd,"max_sector_weight"),max_positions:num(fd,"max_positions")},
+      risk:{...config.risk,position_limit_mode:String(fd.get("position_limit_mode")??"fixed"),sector_limit_mode:String(fd.get("sector_limit_mode")??"fixed"),count_limit_mode:String(fd.get("count_limit_mode")??"fixed"),max_position_weight:pct(fd,"max_position_weight"),max_sector_weight:pct(fd,"max_sector_weight"),max_positions:num(fd,"max_positions")},
       analysis_frequency:String(fd.get("analysis_frequency")),
       rebalance_frequency:String(fd.get("rebalance_frequency")),
       max_run_cost_usd:num(fd,"max_run_cost_usd")||1,
