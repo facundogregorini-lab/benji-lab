@@ -1,3 +1,6 @@
+import {betaOwner} from "@/lib/auth/beta";
+import {technicalSettings} from "@/lib/technical/monitor";
+import {saveJohnPolicy} from "../agents/technical-actions";
 import { requireAdmin } from "@/lib/auth/server";
 import { flags } from "@/lib/env";
 import { getConfig, getCurrentExperiment, getParticipants } from "@/lib/data/repo";
@@ -49,7 +52,8 @@ function ConcentrationFields({risk}:{risk:ExperimentConfig["risk"]}){
  </>;
 }
 export default async function SettingsPage() {
-  await requireAdmin();
+  const viewer=await requireAdmin();
+  const john=!viewer.devBypass&&await betaOwner(viewer.email)?await technicalSettings():null;
   const exp = await getCurrentExperiment();
   if (!exp) {
     return (
@@ -84,6 +88,7 @@ export default async function SettingsPage() {
       />
 
       <div className="grid gap-6 xl:grid-cols-2">
+        {john&&<Card id="john-policy" className="xl:col-span-2"><CardHeader title="John · Política de IA" description="Administración. La revisión opcional utiliza el modelo decisor global y comparte el presupuesto del experimento. No envía órdenes."/><CardBody><ActionForm action={saveJohnPolicy} submit="Guardar política de John"><Check name="ai_enabled" defaultChecked={john.ai_enabled} label="Habilitar evaluación de IA" hint="Requiere ejecutar primero el backtest diario. Se revisan cambios de señal y la última vela de cada sesión."/><div className="mt-3 grid gap-3 sm:grid-cols-3"><Field label="Modelo decisor (global)"><p className="text-sm font-medium">{c.model}</p></Field><Field label="Tope mensual USD"><Input name="monthly" type="number" min={0} max={30} step={.01} required defaultValue={john.monthly_limit_usd}/></Field><Field label="Tope por análisis USD"><Input name="run" type="number" min={.01} max={2.5} step={.01} required defaultValue={john.max_run_usd}/></Field></div></ActionForm></CardBody></Card>}
         <Card className="xl:col-span-2"><CardHeader title="Políticas de IA por agente" description="Sólo administración. Los perfiles activos conservan su política versionada; configurá los borradores antes de activarlos."/><CardBody className="space-y-4">{c.agent_profiles.map(p=><div key={p.id} className="rounded-xl border border-border p-4"><p className="mb-3 font-semibold">{p.name} · {p.status==="active"?"Activo":"Borrador"}</p>{p.status==="draft"?<ActionForm action={saveAgentCostPolicyAction} submit="Guardar política"><input type="hidden" name="profile_id" value={p.id}/><div className="grid gap-3 sm:grid-cols-3"><Field label="Modelo decisor"><Input name="model" defaultValue={p.model} required/></Field><Field label="Tope mensual USD"><Input type="number" name="agent_monthly_limit_usd" min={.01} max={30} step={.01} defaultValue={p.monthly_limit_usd} required/></Field><Field label="Tope por análisis USD"><Input type="number" name="max_run_cost_usd" min={.01} max={2.5} step={.01} defaultValue={p.max_run_cost_usd} required/></Field></div></ActionForm>:<p className="text-sm text-muted">{p.model} · USD {p.monthly_limit_usd}/mes · USD {p.max_run_cost_usd}/análisis</p>}</div>)}{!c.agent_profiles.length&&<p className="text-sm text-muted">Creá un borrador en Agentes de inversión para asignarle una política.</p>}</CardBody></Card>
         <Card>
           <CardHeader
