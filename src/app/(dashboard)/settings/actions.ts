@@ -73,6 +73,8 @@ export async function saveSettingsAction(_: ActionState, fd: FormData): Promise<
       model: String(fd.get("model") ?? config.model).trim(),
       reasoning_effort_daily: String(fd.get("reasoning_effort_daily")),
       reasoning_effort_weekly: String(fd.get("reasoning_effort_weekly")),
+      research: fd.has("research_model") ? {enabled:fd.get("research_enabled")==="on",model:String(fd.get("research_model")),reasoning_effort:String(fd.get("research_effort")),max_output_tokens:num(fd,"research_output_tokens"),max_tool_calls:num(fd,"research_tool_calls"),max_evidence_chars:num(fd,"research_evidence_chars"),budget_fraction:pct(fd,"research_budget_pct")} : config.research,
+      agent:{...config.agent,max_input_tokens:fd.has("max_input_tokens")?num(fd,"max_input_tokens"):config.agent.max_input_tokens,max_output_tokens:fd.has("max_output_tokens")?num(fd,"max_output_tokens"):config.agent.max_output_tokens,max_tool_calls_daily:fd.has("max_tool_calls_daily")?num(fd,"max_tool_calls_daily"):config.agent.max_tool_calls_daily,max_tool_calls_weekly:fd.has("max_tool_calls_weekly")?num(fd,"max_tool_calls_weekly"):config.agent.max_tool_calls_weekly},
       analysis_frequency: String(fd.get("analysis_frequency")),
       rebalance_frequency: String(fd.get("rebalance_frequency")),
       risk: {
@@ -93,6 +95,7 @@ export async function saveSettingsAction(_: ActionState, fd: FormData): Promise<
       const v = await verifyModel(next.model);
       if (!v.ok) throw new Error(`El modelo "${next.model}" no está disponible en la API: ${v.error}`);
     }
+    if(next.research.enabled && (!config.research.enabled||next.research.model!==config.research.model)) {const v=await verifyModel(next.research.model);if(!v.ok)throw Error("Modelo investigador no disponible");}
     const reason = String(fd.get("reason") ?? "").trim();
     if (exp.status === "active" && !reason) throw new Error("Con el experimento activo, todo cambio requiere un motivo (queda en el registro metodológico)");
     return saveConfig(exp.id, next, actor, reason || "Ajuste previo al inicio",version);
