@@ -2,7 +2,7 @@ import "server-only";
 import OpenAI from "openai";
 import {randomUUID} from "node:crypto";
 import {z} from "zod";
-import {sql} from "@/lib/db";
+import {sql,logError} from "@/lib/db";
 import {env,flags} from "@/lib/env";
 import {getConfig,getCurrentExperiment,aiCostForMonth} from "@/lib/data/repo";
 import {monthOf,nyDate,nyMinutes,parseHHMM,addDays} from "@/lib/calendar/time";
@@ -92,20 +92,28 @@ async function bootstrapJohn(now:Date,s:TechnicalSettings){
  if(row&&s.ai_enabled)await review(row.id,s,payload,signal);
  return row?{id:row.id,signal,barEnd}:null;
 }
+async function cycleEvent(cycleId:string,stage:"paper_before"|"analysis"|"paper_after",agentId:string|null,detail:Record<string,unknown>,status:"ok"|"skipped"|"error"){
+ try{await sql()`insert into technical_cycle_events(cycle_id,stage,agent_id,status,detail) values(${cycleId},${stage},${agentId},${status},${sql().json(detail as never)})`;}catch(e){try{await logError("technical.telemetry",e,{cycleId,stage,agentId});}catch{/* telemetry cannot stop analysis */}}
+}
 export async function runTechnicalCycle(now=new Date()){
  const exp=await getCurrentExperiment();if(!exp||exp.status!=="active")return {skipped:"paused"};
- const {config}=await getConfig(exp.id);if(config.kill_switch||!config.agent_enabled)return {skipped:"kill switch or agent disabled"};
+ const {config}=await getConfig(exp.id);if(flags.hardKillSwitch()||config.kill_switch||!config.agent_enabled||config.execution_mode!=="paper")return {skipped:"kill switch or paper disabled"};
  const token=randomUUID();
  const lock=await sql()`insert into data_cache(key,value,source,expires_at) values ('lock:technical-cycle',${sql().json({token})},'analysis-lock',now()+interval '15 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
  if(!lock.length)return {skipped:"technical cycle busy"};
+ const paperStep=async(stage:"paper_before"|"paper_after",at:Date)=>{
+  try{const r=await syncTechnicalPaper(at);await cycleEvent(token,stage,null,r,"skipped" in r?"skipped":"ok");return r;}
+  catch(e){const r={error:"Paper reconciliation failed"};try{await logError("technical."+stage,e,{cycleId:token});}catch{}await cycleEvent(token,stage,null,r,"error");return r;}
+ };
  try{
-  const paper=await syncTechnicalPaper(now);
+  const paper=await paperStep("paper_before",now);
   const results:Record<string,unknown>={};
   for(const s of await technicalAgents()){
    if(!s.monitoring_enabled)continue;
-   try{const bootstrap=await bootstrapJohn(now,s);const analysis=await monitorJohn(now,s);results[s.id]={bootstrap,analysis};}catch(e){results[s.id]={error:(e as Error).message};}
+   try{const bootstrap=await bootstrapJohn(now,s);const analysis=await monitorJohn(now,s);const detail={bootstrap,analysis};results[s.id]=detail;await cycleEvent(token,"analysis",s.id,detail,bootstrap||!("skipped" in analysis)?"ok":"skipped");}
+   catch(e){const detail={error:"Technical analysis failed"};results[s.id]=detail;try{await logError("technical.analysis",e,{cycleId:token,agentId:s.id});}catch{}await cycleEvent(token,"analysis",s.id,detail,"error");}
   }
-  const next=await syncTechnicalPaper(new Date());
+  const next=await paperStep("paper_after",new Date());
   return {paper,results,next};
  }finally{await sql()`update data_cache set expires_at=now() where key='lock:technical-cycle' and value->>'token'=${token}`;}
 }
