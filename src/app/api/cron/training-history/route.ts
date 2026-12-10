@@ -4,6 +4,7 @@ import {env} from "@/lib/env";
 import {nyParts} from "@/lib/calendar/time";
 import {runLongHistory} from "@/lib/experiment/training-history";
 import {runUniverseHistory} from "@/lib/experiment/training-universe-history";
+import {runIdentityHistory} from "@/lib/experiment/training-identity-history";
 export const maxDuration=300;
 export const dynamic="force-dynamic";
 export async function GET(req:Request){
@@ -15,7 +16,7 @@ export async function GET(req:Request){
  try{
   // Alternate tasks by hour to keep each serverless invocation bounded; no paid model calls.
   const h=new Date().getUTCHours();
-  const result=h===3?await runLongHistory(12):await runUniverseHistory(6,15);
+  const result=h===3||h===6?await runLongHistory(24):h===4||h===7?await runIdentityHistory(4):await runUniverseHistory(24,40);
   return NextResponse.json({ok:true,result});
  }catch{return NextResponse.json({ok:false,error:"History acquisition failed; see task journal"},{status:500});}
 }
