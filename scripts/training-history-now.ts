@@ -9,9 +9,9 @@ async function main(){
  const started=Date.now();
  console.log("BENJI_HISTORY_OUTCOME "+JSON.stringify(await runLongHistory(24)));
  // Explicit bounded operator import. Resume from checkpoints rather than rebuilding prior data.
- for(let i=0;i<4&&Date.now()-started<360000;i++){
+ for(let i=0;i<7&&Date.now()-started<720000;i++){
   console.log("BENJI_IDENTITY_OUTCOME "+JSON.stringify(await runIdentityHistory(8)));
-  console.log("BENJI_UNIVERSE_OUTCOME "+JSON.stringify(await runUniverseHistory(24,40)));
+  console.log("BENJI_UNIVERSE_OUTCOME "+JSON.stringify(await runUniverseHistory(96,160)));
  }
  console.log("BENJI_DECADE_OUTCOME "+JSON.stringify(await runDecadeReplay()));
 }
