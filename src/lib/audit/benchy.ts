@@ -35,7 +35,7 @@ function stats(points:{date:string;index:number}[],benchmark:{date:string;index:
  let peak=base,dd=0;for(const p of aligned){peak=Math.max(peak,p.index);dd=Math.max(dd,1-p.index/peak);}
  return {sessions:n,returnPct:100*(last.index/base-1),benchmarkPct:100*(bmLast/bmBase-1),excessPct:100*(last.index/base-bmLast/bmBase),drawdown:100*dd,sharpe:sd>0?Math.sqrt(252)*avg/sd:null};
 }
-type FundRun={id:string;trading_date:string;status:string;output_valid:boolean;model:string;cost:number;has_input:boolean;has_sources:boolean;tool_count:number;settings_version:number;market_summary:string|null;no_trade:string|null};
+type FundRun={id:string;trading_date:string;status:string;error:string|null;started_at:string;output_valid:boolean;model:string;cost:number;has_input:boolean;has_sources:boolean;tool_count:number;settings_version:number;market_summary:string|null;no_trade:string|null};
 type Decision={symbol:string;action:string;thesis:string;has_sources:boolean;has_risks:boolean;has_invalidation:boolean;has_uncertainty:boolean;has_risk_eval:boolean};
 export async function collectAuditEvidence(date:string){
  const exp=await getCurrentExperiment();if(!exp||exp.is_mock)return null;
@@ -46,7 +46,7 @@ export async function collectAuditEvidence(date:string){
  const result=[];
  const bm=(competition?.points??[]).flatMap(p=>typeof p.__bm==="number"?[{date:String(p.date),index:p.__bm}]:[]);
  for(const agent of agents){
-  const runs=await sql()<FundRun[]>`select id,trading_date::text,status,output_valid,model_requested model,cost_usd::float8 cost,input_snapshot is not null has_input,case when jsonb_typeof(output->'sources')='array' then jsonb_array_length(output->'sources')>0 else false end has_sources,case when jsonb_typeof(tool_calls)='array' then jsonb_array_length(tool_calls) else 0 end tool_count,settings_version,left(output->>'market_summary',1200) market_summary,left(output->>'no_trade_rationale',500) no_trade from agent_runs where participant_id=${agent.id} and trading_date=${date} and not is_mock and not dry_run order by started_at desc limit 10`;
+  const runs=await sql()<FundRun[]>`select id,trading_date::text,status,error,started_at::text,output_valid,model_requested model,cost_usd::float8 cost,input_snapshot is not null has_input,case when jsonb_typeof(output->'sources')='array' then jsonb_array_length(output->'sources')>0 else false end has_sources,case when jsonb_typeof(tool_calls)='array' then jsonb_array_length(tool_calls) else 0 end tool_count,settings_version,left(output->>'market_summary',1200) market_summary,left(output->>'no_trade_rationale',500) no_trade from agent_runs where participant_id=${agent.id} and trading_date=${date} and not is_mock and not dry_run order by started_at desc limit 10`;
   const run=runs[0];
   const decisions=run?await sql()<Decision[]>`select symbol,action,left(thesis,600) thesis,case when jsonb_typeof(sources)='array' then jsonb_array_length(sources)>0 else false end has_sources,case when jsonb_typeof(risks)='array' then jsonb_array_length(risks)>0 else false end has_risks,case when jsonb_typeof(invalidation_conditions)='array' then jsonb_array_length(invalidation_conditions)>0 else false end has_invalidation,uncertainty is not null has_uncertainty,exists(select 1 from risk_evaluations r where r.decision_id=d.id) has_risk_eval from decisions d where run_id=${run.id} and not is_mock order by symbol limit 30`:[]; 
   const orders=await sql()< {status:string;n:number}[]>`select status,count(*)::int n from orders where participant_id=${agent.id} and not is_mock and (created_at at time zone 'America/New_York')::date<=${date}::date group by status`;
@@ -59,7 +59,9 @@ export async function collectAuditEvidence(date:string){
    metric("execution",orders.length||recon?[check(!orders.some(o=>["rejected","failed","error"].includes(o.status)),"Sin órdenes fallidas registradas"),check(recon?.status==="ok","Conciliación correcta")]:[],"Historial de órdenes; conciliación faltante baja cobertura."),
    metric("outcomes",outcomes.sessions>=20?[check(outcomes.excessPct!>=0,"Exceso frente al benchmark no negativo"),check(outcomes.sharpe!==null&&outcomes.sharpe>=0,"Sharpe aproximado no negativo"),check(outcomes.drawdown!<=10,"Drawdown dentro de umbral experimental 10%")]:[],"Mínimo 20 sesiones coincidentes; umbrales internos, no percentiles industriales."),
   ];
-  result.push({id:agent.id,name:agent.slug==="ai-main"?"Buffy":agent.display_name,method:config.agent_profiles.find(p=>p.id===agent.id)?.methodology??"fundamental",metrics,...overall(metrics),outcomes,runs,decisions,orders,reconciliation:recon?.status??null});
+  const failedStreak=runs.findIndex(r=>r.status!=="failed");const consecutiveFailures=failedStreak<0?runs.length:failedStreak;
+  if(consecutiveFailures>=2){const execution=metrics.find(m=>m.id==="execution")!;execution.checks.push(check(false,`${consecutiveFailures} análisis consecutivos fallidos; último error: ${run?.error??"sin detalle"}`));execution.score=Math.max(1,Math.round(10*execution.checks.filter(c=>c.ok).length/execution.checks.length));}
+  result.push({id:agent.id,name:agent.slug==="ai-main"?"Buffy":agent.display_name,consecutiveFailures,method:config.agent_profiles.find(p=>p.id===agent.id)?.methodology??"fundamental",metrics,...overall(metrics),outcomes,runs,decisions,orders,reconciliation:recon?.status??null});
  }
  const operations=await auditTechnicalOperations(date);
  const control=technical.find(t=>t.strategy==="spy")?.points??[];
