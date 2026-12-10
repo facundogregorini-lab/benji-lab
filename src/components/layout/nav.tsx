@@ -15,7 +15,7 @@ const LINKS = [
  {href:"/settings",label:"Configuración",icon:Settings},
 ];
 export function Nav({showInvitations=false,mode="desktop"}:{showInvitations?:boolean;mode?:"desktop"|"mobile"}){
- const links=showInvitations?[...LINKS,{href:"/benchy",label:"Benchy",icon:ShieldCheck},{href:"/invitations",label:"Invitaciones",icon:UserPlus}]:LINKS;
+ const links=showInvitations?[...LINKS,{href:"/benchy",label:"Benji",icon:ShieldCheck},{href:"/invitations",label:"Invitaciones",icon:UserPlus}]:LINKS;
  const primary=links.filter(l=>["/dashboard","/portfolio","/intelligence","/transactions","/agents"].includes(l.href));
  const secondary=links.filter(l=>!primary.some(p=>p.href===l.href));
  const path=usePathname();
