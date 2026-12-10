@@ -5,7 +5,7 @@ import {tradingDays} from "@/lib/calendar/market";
 import {nyDate,nyMinutes,parseHHMM,addDays} from "@/lib/calendar/time";
 import {validBars,type Bar} from "./indicators";
 type Book={strategy:string;cash:string;shares:string;target:number;decided_at:string;last_signal_at:string|null;last_mark_at:string|null;started_at:string};
-type Signal={bar_end:string;signal:string;ai_status:string;ai_decision:{action:string}|null;indicators:{structural:{price:number;sma200:number}}};
+type Signal={agent_id:string;bar_end:string;signal:string;ai_status:string;ai_decision:{action:string}|null;indicators:{structural:{price:number;sma200:number}}};
 const feeRate=.001;
 // Independent internal paper accounts; no broker order calls, no leverage, no shorts.
 // Model decisions become actionable only when actually recorded; fills use the open
@@ -13,14 +13,14 @@ const feeRate=.001;
 export async function syncTechnicalPaper(now=new Date()){
  const books=await sql()<Book[]>`select strategy,cash,shares,target,decided_at::text,last_signal_at::text,last_mark_at::text,started_at::text from public.technical_paper_books`;
  if(!books.length)return {skipped:"no books"};
- const [latest]=await sql()<Signal[]>`select bar_end::text,signal,ai_status,ai_decision,indicators from public.technical_runs where ai_status not in ('pending','reserved') order by bar_end desc,created_at desc limit 1`;
- if(latest){
+ const signals=await sql()<Signal[]>`select distinct on (r.agent_id) r.agent_id,r.bar_end::text,r.signal,r.ai_status,r.ai_decision,r.indicators from public.technical_runs r join public.technical_agents a on a.id=r.agent_id where a.monitoring_enabled and r.frequency=a.frequency and r.ai_status not in ('pending','reserved') order by r.agent_id,r.bar_end desc,r.created_at desc`;
+ for(const latest of signals){
   const ai=latest.ai_status==="completed"?latest.ai_decision?.action:null;
   const structure=latest.indicators.structural;
   await sql().begin(async tx=>{
-   if(ai==="buy"||ai==="sell")await tx`update public.technical_paper_books set target=${ai==="buy"?1:0},decided_at=case when target<>${ai==="buy"?1:0} then now() else decided_at end,last_signal_at=${latest.bar_end} where strategy='john' and (last_signal_at is null or last_signal_at<${latest.bar_end})`;
-   else await tx`update public.technical_paper_books set last_signal_at=${latest.bar_end} where strategy='john' and (last_signal_at is null or last_signal_at<${latest.bar_end})`;
-   if(Number.isFinite(structure?.price)&&Number.isFinite(structure?.sma200)){
+   if(ai==="buy"||ai==="sell")await tx`update public.technical_paper_books set target=${ai==="buy"?1:0},decided_at=case when target<>${ai==="buy"?1:0} then now() else decided_at end,last_signal_at=${latest.bar_end} where strategy=${latest.agent_id} and (last_signal_at is null or last_signal_at<${latest.bar_end})`;
+   else await tx`update public.technical_paper_books set last_signal_at=${latest.bar_end} where strategy=${latest.agent_id} and (last_signal_at is null or last_signal_at<${latest.bar_end})`;
+   if(latest.agent_id==="john"&&Number.isFinite(structure?.price)&&Number.isFinite(structure?.sma200)){
     const target=structure.price>structure.sma200?1:0;
     await tx`update public.technical_paper_books set target=${target},decided_at=case when target<>${target} then now() else decided_at end,last_signal_at=${latest.bar_end} where strategy='sma200' and (last_signal_at is null or last_signal_at<${latest.bar_end})`;
    }
