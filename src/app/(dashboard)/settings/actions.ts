@@ -126,13 +126,14 @@ export async function saveAgentProfileAction(_: ActionState, fd: FormData): Prom
     const profile=agentProfileSchema.parse({
       id:existing?.id??randomUUID(),
       name:String(fd.get("name")??""),
-      model:String(fd.get("model")??""),
-      mandate:String(fd.get("mandate")??""),
+      model:existing?.model??config.model,
+      mandate:String(fd.get("mandate")??"").trim()||"Aplicar la metodología general de Benji.",
+      risk_profile:String(fd.get("risk_profile")??existing?.risk_profile??"moderate"),
       risk:{...config.risk,position_limit_mode:String(fd.get("position_limit_mode")??"fixed"),sector_limit_mode:String(fd.get("sector_limit_mode")??"fixed"),count_limit_mode:String(fd.get("count_limit_mode")??"fixed"),max_position_weight:pct(fd,"max_position_weight"),max_sector_weight:pct(fd,"max_sector_weight"),max_positions:num(fd,"max_positions")},
       analysis_frequency:String(fd.get("analysis_frequency")),
       rebalance_frequency:String(fd.get("rebalance_frequency")),
-      max_run_cost_usd:num(fd,"max_run_cost_usd")||1,
-      monthly_limit_usd:num(fd,"agent_monthly_limit_usd")||10,
+      max_run_cost_usd:existing?.max_run_cost_usd??Math.min(1,config.budget.max_run_cost_usd),
+      monthly_limit_usd:existing?.monthly_limit_usd??Math.min(10,config.budget.monthly_limit_usd||.01),
       status:"draft",
     });
     if(config.agent_profiles.some(p=>p.id!==profile.id&&p.name.toLowerCase()===profile.name.toLowerCase()))throw Error("Ya existe una estrategia con ese nombre");
@@ -202,4 +203,18 @@ export async function dryRunAnalysisAction(_?: ActionState, __?: FormData): Prom
 
 export async function cancelOpenOrdersAction(_?: ActionState, __?: FormData): Promise<ActionState> {
   return guard(() => cancelOpenOrders(), (n) => `Órdenes canceladas: ${JSON.stringify(n)}`);
+}
+
+export async function saveAgentCostPolicyAction(_:ActionState,fd:FormData):Promise<ActionState>{
+ return guard(async actor=>{
+  const exp=await getCurrentExperiment();if(!exp)throw Error("No existe experimento");
+  const {config,version}=await getConfig(exp.id);
+  const id=String(fd.get("profile_id")??"");
+  const p=config.agent_profiles.find(x=>x.id===id&&x.status==="draft");if(!p)throw Error("Sólo se puede configurar una estrategia en borrador");
+  const model=String(fd.get("model")??config.model);checkModel(model);
+  const monthly=num(fd,"agent_monthly_limit_usd"),run=num(fd,"max_run_cost_usd");
+  if(!Number.isFinite(monthly)||!Number.isFinite(run)||run>monthly||monthly>config.budget.monthly_limit_usd||run>config.budget.max_run_cost_usd)throw Error("Los topes individuales deben respetar el presupuesto global");
+  const profile=agentProfileSchema.parse({...p,model,monthly_limit_usd:monthly,max_run_cost_usd:run});
+  return saveConfig(exp.id,{...config,agent_profiles:config.agent_profiles.map(x=>x.id===id?profile:x)},actor,"Política de costos de "+p.name,version);
+ },()=>"Política administrativa guardada");
 }
