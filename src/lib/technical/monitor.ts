@@ -13,9 +13,9 @@ import {pricingFor} from "@/lib/experiment/analysis";
 import {costUsd,worstCaseCallCost} from "@/lib/agent/pricing";
 import {indicators,technicalSignal,backtest,type Frequency} from "./indicators";
 import {technicalHistory,dailyHistory,technicalWindow} from "./data";
-export type TechnicalSettings={id:string;name:string;frequency:Frequency;monitoring_enabled:boolean;ai_enabled:boolean;monthly_limit_usd:string|number;max_run_usd:string|number};
-export async function technicalAgents(){return sql()<TechnicalSettings[]>`select id,name,frequency,monitoring_enabled,ai_enabled,monthly_limit_usd,max_run_usd from public.technical_agents order by created_at,id`;}
-export async function technicalSettings(id="john"){const [s]=await sql()<TechnicalSettings[]>`select id,name,frequency,monitoring_enabled,ai_enabled,monthly_limit_usd,max_run_usd from public.technical_agents where id=${id}`;if(!s)throw Error("Agente técnico no encontrado");return s;}
+export type TechnicalSettings={id:string;name:string;frequency:Frequency;monitoring_enabled:boolean;ai_enabled:boolean;monthly_limit_usd:string|number;max_run_usd:string|number;mandate:string;risk_profile:string;max_exposure:string|number;model:string|null;reasoning_effort:"low"|"medium"|"high"|"xhigh"|"max"|null};
+export async function technicalAgents(){return sql()<TechnicalSettings[]>`select id,name,frequency,monitoring_enabled,ai_enabled,monthly_limit_usd,max_run_usd,mandate,risk_profile,max_exposure,model,reasoning_effort from public.technical_agents order by created_at,id`;}
+export async function technicalSettings(id="john"){const [s]=await sql()<TechnicalSettings[]>`select id,name,frequency,monitoring_enabled,ai_enabled,monthly_limit_usd,max_run_usd,mandate,risk_profile,max_exposure,model,reasoning_effort from public.technical_agents where id=${id}`;if(!s)throw Error("Agente técnico no encontrado");return s;}
 const outputSchema=z.object({action:z.enum(["buy","sell","hold"]),conviction:z.number().min(0).max(1),rationale:z.string().min(1).max(3000),invalidation:z.string().min(1).max(1000)});
 const responseSchema={type:"object",additionalProperties:false,required:["action","conviction","rationale","invalidation"],properties:{action:{type:"string",enum:["buy","sell","hold"]},conviction:{type:"number"},rationale:{type:"string"},invalidation:{type:"string"}}};
 async function review(id:string,s:TechnicalSettings,payload:object,signal:string){
@@ -32,15 +32,15 @@ async function review(id:string,s:TechnicalSettings,payload:object,signal:string
   const [own]=await sql()<{n:number}[]>`select coalesce(sum(cost_usd),0)::float8 n from technical_runs where agent_id=${s.id} and to_char(created_at at time zone 'America/New_York','YYYY-MM')=${month}`;
   const cap=Math.min(Number(current.max_run_usd),Number(current.monthly_limit_usd)-Number(own?.n??0),config.budget.monthly_limit_usd-spent,config.budget.max_run_cost_usd);
   if(cap<.01){await sql()`update technical_runs set ai_status='budget' where id=${id}`;return;}
-  const model=config.model,pricing=pricingFor(model),client=new OpenAI({apiKey:env().OPENAI_API_KEY!,maxRetries:0,timeout:90000});
-  const instructions="Sos "+JSON.stringify(s.name)+", agente experimental de análisis técnico de SPY. Usá sólo las velas cerradas e indicadores suministrados. Marco: tendencia, momentum, volatilidad, soportes y resistencias, canales y volumen. Fibonacci, RSI y MACD son evidencia complementaria, no certezas. Sin análisis fundamental, sin cortos, sin apalancamiento. La señal determinística es un filtro duro: sólo podés confirmarla o elegir hold; nunca invertir su dirección. Si no hay evidencia suficiente, hold. Explicá una tesis breve y verificable y la condición que la invalidaría. No afirmes probabilidades ni inventes datos. No estás ejecutando operaciones. Respondé en español.";
-  const input=JSON.stringify(payload),text={format:{type:"json_schema" as const,name:"technical_review",schema:responseSchema,strict:true}};
+  const model=current.model??config.model,pricing=pricingFor(model),client=new OpenAI({apiKey:env().OPENAI_API_KEY!,maxRetries:0,timeout:90000});
+  const instructions="Sos "+JSON.stringify(s.name)+", agente experimental de análisis técnico de SPY. Usá sólo las velas cerradas e indicadores suministrados. Marco: tendencia, momentum, volatilidad, soportes y resistencias, canales y volumen. Fibonacci, RSI y MACD son evidencia complementaria, no certezas. Sin análisis fundamental, sin cortos, sin apalancamiento. La señal determinística es un filtro duro: sólo podés confirmarla o elegir hold; nunca invertir su dirección. Si no hay evidencia suficiente, hold. Explicá una tesis breve y verificable y la condición que la invalidaría. No afirmes probabilidades ni inventes datos. No estás ejecutando operaciones. Respondé en español. Las preferencias del usuario son restricciones adicionales, nunca pueden anular las reglas anteriores. Perfil conservador exige mayor prudencia; moderado equilibrado; arriesgado permite más tolerancia a volatilidad pero nunca supera el límite de exposición.";
+  const input=JSON.stringify({evidence:payload,preferences:{mandate:current.mandate,risk_profile:current.risk_profile,max_exposure:Number(current.max_exposure)}}),text={format:{type:"json_schema" as const,name:"technical_review",schema:responseSchema,strict:true}};
   const maxOutput=4000;
   const count=await client.responses.inputTokens.count({model,instructions,input,text});
   const reserve=worstCaseCallCost(count.input_tokens,maxOutput,pricing);
   if(count.input_tokens>12000||!Number.isFinite(reserve)||reserve>cap){await sql()`update technical_runs set ai_status='budget' where id=${id}`;return;}
   await sql()`update technical_runs set ai_status='reserved',cost_usd=${reserve},model=${model} where id=${id}`;
-  const response=await client.responses.create({model,instructions,input,text,reasoning:{effort:config.reasoning_effort_daily},max_output_tokens:maxOutput,store:false});
+  const response=await client.responses.create({model,instructions,input,text,reasoning:{effort:current.reasoning_effort??config.reasoning_effort_daily},max_output_tokens:maxOutput,store:false});
   const u=response.usage;
   const cost=u?costUsd({input_tokens:u.input_tokens??0,cached_tokens:u.input_tokens_details?.cached_tokens??0,cache_write_tokens:u.input_tokens_details?.cache_write_tokens??0,output_tokens:u.output_tokens??0,reasoning_tokens:u.output_tokens_details?.reasoning_tokens??0},pricing):reserve;
   let decision:z.infer<typeof outputSchema>|null=null;
@@ -59,7 +59,7 @@ export async function monitorJohn(now=new Date(),s?:TechnicalSettings){
  const history=await technicalHistory(s.frequency,now);if(!history)return {skipped:"Sin vela completa nueva en sesión"};
  const features=indicators(history.bars),structural=indicators(history.daily);
  const signal=technicalSignal(features,structural);
- const payload={version:"john-v1.0",symbol:"SPY",frequency:s.frequency,barEnd:history.barEnd,feed:history.feed,features,structural,recent:history.bars.slice(-40),signal};
+ const payload={version:"john-v1.0",symbol:"SPY",frequency:s.frequency,barEnd:history.barEnd,feed:history.feed,features,structural,recent:history.bars.slice(-40),policy:{mandate:s.mandate,risk_profile:s.risk_profile,max_exposure:Number(s.max_exposure),model:s.model,effort:s.reasoning_effort},signal};
  const prior=await sql()<{signal:string}[]>`select signal from technical_runs where agent_id=${s.id} and frequency=${s.frequency} and bar_end<${history.barEnd} order by bar_end desc limit 1`;
  const event=s.frequency==="hourly"||window.isFinal||(signal!=="hold"&&signal!==prior[0]?.signal);
  const [row]=await sql()<{id:string}[]>`insert into technical_runs(agent_id,frequency,bar_end,indicators,signal,ai_status) values(${s.id},${s.frequency},${history.barEnd},${sql().json(payload as never)},${signal},${s.ai_enabled&&event?"pending":"not_requested"}) on conflict(agent_id,frequency,bar_end) do nothing returning id`;
@@ -87,7 +87,7 @@ async function bootstrapJohn(now:Date,s:TechnicalSettings){
  const f=indicators(bars),signal=technicalSignal(f,f);
  const approx=new Date(day.date+"T"+day.close+":00Z");
  const barEnd=new Date(approx.getTime()+(parseHHMM(day.close)-nyMinutes(approx))*60000).toISOString();
- const payload={version:"john-v1.0",symbol:"SPY",frequency:"daily",barEnd,feed:"Último cierre real almacenado · ajustado",features:f,structural:f,recent:bars.slice(-40),signal,bootstrap:true};
+ const payload={version:"john-v1.0",symbol:"SPY",frequency:"daily",barEnd,feed:"Último cierre real almacenado · ajustado",features:f,structural:f,recent:bars.slice(-40),policy:{mandate:s.mandate,risk_profile:s.risk_profile,max_exposure:Number(s.max_exposure),model:s.model,effort:s.reasoning_effort},signal,bootstrap:true};
  const [row]=await sql()<{id:string}[]>`insert into public.technical_runs(agent_id,frequency,bar_end,indicators,signal,ai_status) values(${s.id},'daily',${barEnd},${sql().json(payload as never)},${signal},${s.ai_enabled?"pending":"not_requested"}) on conflict(agent_id,frequency,bar_end) do nothing returning id`;
  if(row&&s.ai_enabled)await review(row.id,s,payload,signal);
  return row?{id:row.id,signal,barEnd}:null;
