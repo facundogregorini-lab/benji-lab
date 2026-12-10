@@ -42,6 +42,7 @@ export const agentProfileSchema = z.object({
   name: z.string().trim().min(2).max(60),
   model: z.string().trim().min(1).max(120),
   mandate: z.string().trim().min(10).max(6000),
+  risk_profile: z.enum(["conservative","moderate","aggressive"]).optional(),
   research:researchConfigSchema.optional(),
   reasoning_effort_daily:reasoningEffort.optional(),
   reasoning_effort_weekly:reasoningEffort.optional(),
