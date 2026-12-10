@@ -7,7 +7,8 @@ import { replayLedger } from "@/lib/portfolio/ledger";
 import { getBroker, BrokerRejection, type BrokerAdapter, type BrokerOrder } from "@/lib/brokers";
 import { sleep } from "@/lib/http";
 import { executionRisk,hasDelegation } from "@/lib/experiment/risk-policy";
-import { configForAgent,eligibleAgents } from "@/lib/experiment/agent-routing";
+import {executeInternal,reconcileInternal} from "./internal-paper";
+import { configForAgent,eligibleAgents,isInternalAgent } from "@/lib/experiment/agent-routing";
 import { withParticipantAccount } from "@/lib/experiment/agent-accounts";
 import { getAccount,listOrders } from "@/lib/integrations/alpaca/trading";
 import { nyDate } from "@/lib/calendar/time";
@@ -140,6 +141,7 @@ export async function syncOpenOrders(commissionBps:number) {
   const {config}=await getConfig(exp.id);
   let total=0;
   for(const p of eligibleAgents(await getParticipants(exp.id),config,nyDate())){
+    if(isInternalAgent(p,config))continue;
     try{total+=await withParticipantAccount(p,config,()=>syncParticipantOrders(p.id,commissionBps));}
     catch(e){await logError("sync.agent",e,{participant:p.id});}
   }
@@ -191,7 +193,7 @@ async function executePendingOrdersLocked(tradingDate: string) {
   const out:Record<string,unknown>={};
   for(const p of traders){
     try{
-      out[p.slug]=await withParticipantAccount(p,config,async()=>{
+      out[p.slug]=isInternalAgent(p,config)?await executeInternal(p,tradingDate):await withParticipantAccount(p,config,async()=>{
         const local=configForAgent(p,config);
         await syncParticipantOrders(p.id,local.simulated_commission_bps,broker);
         const check=await reconcileParticipant(p,broker);
@@ -304,6 +306,7 @@ export async function cancelOpenOrders() {
   const {config}=await getConfig(exp.id);
   let total=0;
   for(const p of eligibleAgents(await getParticipants(exp.id),config,nyDate())){
+    if(isInternalAgent(p,config)){const r=await sql()`update orders set status='canceled',updated_at=now() where participant_id=${p.id} and broker='internal_paper' and status='pending'`;total+=r.count;continue;}
     total+=await withParticipantAccount(p,config,async()=>{
       const broker=getBroker();
       const open=await sql()<OrderRow[]>`select * from orders where participant_id=${p.id} and broker=${broker.id} and status in ('submitted','accepted','partially_filled') and broker_order_id is not null`;
@@ -339,7 +342,7 @@ export async function reconcile(){
  const results:Record<string,unknown>={};let ok=true;
  const parts=eligibleAgents(await getParticipants(exp.id),config,nyDate());
  for(const p of parts){
-  try{const r=await withParticipantAccount(p,config,()=>reconcileParticipant(p,getBroker()));results[p.slug]=r;if(r.status!=="ok")ok=false;}
+  try{const r=isInternalAgent(p,config)?await reconcileInternal(p):await withParticipantAccount(p,config,()=>reconcileParticipant(p,getBroker()));results[p.slug]=r;if(r.status!=="ok")ok=false;}
   catch(e){ok=false;await logError("reconcile.agent",e,{participant:p.id});results[p.slug]={status:"error"};}
  }
  return {status:ok&&parts.length?"ok":"mismatch",results};
@@ -352,6 +355,7 @@ export async function syncDividends(sinceDate:string){
  if(!exp||exp.status!=="active")return {stored:0};
  const {config}=await getConfig(exp.id);let stored=0;
  for(const p of eligibleAgents(await getParticipants(exp.id),config,nyDate())){
+  if(isInternalAgent(p,config))continue;
   try{stored+=await withParticipantAccount(p,config,async()=>{
     const broker=getBroker(),acts=await broker.getDividends(sinceDate);let count=0;
     for(const a of acts){
