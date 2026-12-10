@@ -46,7 +46,7 @@ export async function runTraining(now=new Date(), options:{trigger?:"cron"|"manu
   if(active?.busy||!active?.enabled)return {status:"partial",results};
   const john=await claim("john_daily","john-fixed-rule-2023-v1",row.d);
   if(john){try{
-   const bars=await dailyHistory("2016-01-01",new Date(Math.min(now.getTime(),Date.parse(row.d+"T23:59:00Z"))));
+   const bars=await dailyHistory("2016-01-01",new Date(Math.min(now.getTime()-16*60_000,Date.parse(row.d+"T23:59:00Z"))));
    if(!bars[0]||bars[0].t.slice(0,10)>"2016-01-08")throw Error("SPY adjusted history incomplete: expected data from January 2016");
    if(bars.at(-1)?.t.slice(0,10)!==row.d)throw Error("SPY adjusted data not complete at cutoff");
    const result={...backtest(bars,"2023-01-01",10),source:"Alpaca SIP / adjusted all",limitations:["Fixed deterministic filter, not LLM decisions.","Next-open simulation, 10 bps each side, zero cash yield.","Historical proxy; does not reproduce live feed delays or prove alpha."]};
@@ -59,7 +59,7 @@ export async function runTraining(now=new Date(), options:{trigger?:"cron"|"manu
   if(ready?.busy||!ready?.enabled)return {status:"partial",results};
   const hourly=await claim("john_hourly","john-hourly-fixed-2025-v1",row.d);
   if(hourly){try{
-   const end=new Date(Math.min(now.getTime(),Date.parse(row.d+"T23:59:00Z")));
+   const end=new Date(Math.min(now.getTime()-16*60_000,Date.parse(row.d+"T23:59:00Z")));
    const start="2025-12-01",warmup=addDays(start,-120);
    const [daily,raw,sessions]=await Promise.all([dailyHistory("2024-01-01",end),intradayHistory(warmup,end),tradingDays(warmup,row.d)]);
    if(daily.at(-1)?.t.slice(0,10)!==row.d)throw Error("Daily history incomplete at cutoff");
