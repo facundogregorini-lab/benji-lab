@@ -9,7 +9,7 @@ const publicPerformance=unstable_cache(async():Promise<PublicPoint[]>=>{
  if(!flags.hasDatabase())return [];
  const data=await loadCompetition();
  if(!data||data.experiment.isMock||!data.experiment.startDate)return [];
- return data.points.flatMap(p=>{const date=p.date,benji=p["ai-main"],spy=p.__bm;return typeof date==="string"&&date>=data.experiment.startDate!&&typeof benji==="number"&&Number.isFinite(benji)&&benji>0&&typeof spy==="number"&&Number.isFinite(spy)&&spy>0?[{date,benji,spy}]:[];}).slice(-370);
+ return data.points.flatMap(p=>{const date=p.date,benji=p["ai-main"],spy=p.__bm;return typeof date==="string"&&typeof benji==="number"&&Number.isFinite(benji)&&benji>0&&typeof spy==="number"&&Number.isFinite(spy)&&spy>0?[{date,benji,spy}]:[];});
 },["public-benji-normalized-performance-v1"],{revalidate:900});
 import { ArrowRight,ArrowUpRight,ChartNoAxesCombined,Database,Brain,ShieldCheck,FileText,Layers3,ScanLine } from "lucide-react";
 export const metadata:Metadata={title:"Benji — Disciplina financiera. Inteligencia de frontera.",description:"Disciplina financiera, principios de inversión y modelos de IA de frontera. Investigación transparente con capital simulado y rendimiento medido frente al S&P 500.",robots:{index:false,follow:false}};
