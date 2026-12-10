@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
-import { LayoutDashboard, Wallet, Brain, ArrowLeftRight, BookOpen, ClipboardList, Settings, Menu, X, UserPlus, ShieldCheck } from "lucide-react";
+import { LayoutDashboard, Wallet, Brain, ArrowLeftRight, BookOpen, ClipboardList, Settings, Menu, X, UserPlus, ShieldCheck, FlaskConical } from "lucide-react";
 import { cn } from "@/components/ui";
 const LINKS = [
  {href:"/dashboard",label:"Resumen",icon:LayoutDashboard},
@@ -15,7 +15,7 @@ const LINKS = [
  {href:"/settings",label:"Configuración",icon:Settings},
 ];
 export function Nav({showInvitations=false,mode="desktop"}:{showInvitations?:boolean;mode?:"desktop"|"mobile"}){
- const links=showInvitations?[...LINKS,{href:"/benchy",label:"Benji",icon:ShieldCheck},{href:"/invitations",label:"Invitaciones",icon:UserPlus}]:LINKS;
+ const links=showInvitations?[...LINKS,{href:"/benchy",label:"Benji",icon:ShieldCheck},{href:"/ed",label:"Ed Lab",icon:FlaskConical},{href:"/invitations",label:"Invitaciones",icon:UserPlus}]:LINKS;
  const primary=links.filter(l=>["/dashboard","/portfolio","/intelligence","/transactions","/agents"].includes(l.href));
  const secondary=links.filter(l=>!primary.some(p=>p.href===l.href));
  const path=usePathname();
