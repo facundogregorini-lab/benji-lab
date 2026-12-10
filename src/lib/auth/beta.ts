@@ -22,10 +22,10 @@ export async function approvedGuest(email:string){
  return rows.length>0;
 }
 export async function requireBetaGuest(){
- if(!flags.hasNeonAuth()||!flags.hasDatabase())redirect("/login");
+ if(!flags.hasNeonAuth()||!flags.hasDatabase())redirect("/login?access=1");
  const {data,error}=await neonAuth().getSession();
  const email=data?.user?.email?.toLowerCase();
- if(error||!email||data?.user?.emailVerified!==true)redirect("/login");
+ if(error||!email||data?.user?.emailVerified!==true)redirect("/login?access=1");
  if(adminEmails().includes(email))redirect("/dashboard");
  const [row]=await sql()< {email:string;allowed_model:string;monthly_limit_usd:string;max_run_usd:string;max_runs_per_day:number}[]>`select email,allowed_model,monthly_limit_usd,max_run_usd,max_runs_per_day from public.app_beta_access where email=${email} and status='approved'`;
  if(!row)redirect("/login?error=forbidden");
