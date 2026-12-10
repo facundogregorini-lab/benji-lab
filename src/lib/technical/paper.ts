@@ -13,20 +13,6 @@ const feeRate=.001;
 export async function syncTechnicalPaper(now=new Date()){
  const books=await sql()<Book[]>`select strategy,cash,shares,target,last_executed_decision_at::text,decided_at::text,last_signal_at::text,last_mark_at::text,started_at::text from public.technical_paper_books`;
  if(!books.length)return {skipped:"no books"};
- const signals=await sql()<Signal[]>`select distinct on (r.agent_id) r.agent_id,a.max_exposure,r.bar_end::text,r.signal,r.ai_status,r.ai_decision,r.indicators from public.technical_runs r join public.technical_agents a on a.id=r.agent_id where a.monitoring_enabled and r.frequency=a.frequency and r.ai_status not in ('pending','reserved') order by r.agent_id,r.bar_end desc,r.created_at desc`;
- for(const latest of signals){
-  const ai=latest.ai_status==="completed"?latest.ai_decision?.action:null;
-  const structure=latest.indicators.structural;
-  await sql().begin(async tx=>{
-   const target=ai==="buy"?Number(latest.max_exposure):0;
-   if(ai==="buy"||ai==="sell")await tx`update public.technical_paper_books set target=${target},decided_at=case when target<>${target} then now() else decided_at end,last_signal_at=${latest.bar_end} where strategy=${latest.agent_id} and (last_signal_at is null or last_signal_at<${latest.bar_end})`;
-   else await tx`update public.technical_paper_books set last_signal_at=${latest.bar_end} where strategy=${latest.agent_id} and (last_signal_at is null or last_signal_at<${latest.bar_end})`;
-   if(latest.agent_id==="john"&&Number.isFinite(structure?.price)&&Number.isFinite(structure?.sma200)){
-    const target=structure.price>structure.sma200?1:0;
-    await tx`update public.technical_paper_books set target=${target},decided_at=case when target<>${target} then now() else decided_at end,last_signal_at=${latest.bar_end} where strategy='sma200' and (last_signal_at is null or last_signal_at<${latest.bar_end})`;
-   }
-  });
- }
  const cutoff=new Date(now.getTime()-16*60000);
  const first=new Date(Math.min(...books.map(b=>Date.parse(b.last_mark_at??b.started_at))));
  if(cutoff<=first)return {skipped:"awaiting closed bars"};
@@ -52,9 +38,9 @@ export async function syncTechnicalPaper(now=new Date()){
      const delta=desired-qty;
      if(delta>1e-8&&cash>0){
       const q=Math.min(delta,Math.floor(cash/(b.o*(1+feeRate))*1e8)/1e8),fee=q*b.o*feeRate;
-      if(q>0){await tx`insert into public.technical_paper_fills(strategy,side,decision_at,filled_at,price,shares,fee) values(${book.strategy},'buy',${book.decided_at},${b.t},${b.o},${q},${fee})`;cash=Math.max(0,cash-q*b.o-fee);qty+=q;fills++;}
+      if(q>0){await tx`insert into public.technical_paper_fills(strategy,side,decision_at,filled_at,price,shares,fee,price_evidence) values(${book.strategy},'buy',${book.decided_at},${b.t},${b.o},${q},${fee},${tx.json({symbol:'SPY',feed:'sip',adjustment:'raw',timeframe:'15Min',bar:b,observed_at:now.toISOString(),fee_bps:10} as never)})`;cash=Math.max(0,cash-q*b.o-fee);qty+=q;fills++;}
      }else if(delta< -1e-8){
-      const q=Math.min(qty,-delta),fee=q*b.o*feeRate;await tx`insert into public.technical_paper_fills(strategy,side,decision_at,filled_at,price,shares,fee) values(${book.strategy},'sell',${book.decided_at},${b.t},${b.o},${q},${fee})`;cash+=q*b.o-fee;qty=Math.max(0,qty-q);fills++;
+      const q=Math.min(qty,-delta),fee=q*b.o*feeRate;await tx`insert into public.technical_paper_fills(strategy,side,decision_at,filled_at,price,shares,fee,price_evidence) values(${book.strategy},'sell',${book.decided_at},${b.t},${b.o},${q},${fee},${tx.json({symbol:'SPY',feed:'sip',adjustment:'raw',timeframe:'15Min',bar:b,observed_at:now.toISOString(),fee_bps:10} as never)})`;cash+=q*b.o-fee;qty=Math.max(0,qty-q);fills++;
      }
      book.last_executed_decision_at=book.decided_at;
      await tx`update public.technical_paper_books set last_executed_decision_at=${book.decided_at} where strategy=${book.strategy}`;
@@ -65,5 +51,19 @@ export async function syncTechnicalPaper(now=new Date()){
    if(mark!==null)await tx`update public.technical_paper_books set cash=${cash},shares=${qty},last_mark_at=${last},mark_price=${mark} where strategy=${book.strategy}`;
   }
  });
+ const signals=await sql()<Signal[]>`select distinct on (r.agent_id) r.agent_id,a.max_exposure,r.bar_end::text,r.signal,r.ai_status,r.ai_decision,r.indicators from public.technical_runs r join public.technical_agents a on a.id=r.agent_id where a.monitoring_enabled and r.frequency=a.frequency and r.ai_status not in ('pending','reserved') order by r.agent_id,r.bar_end desc,r.created_at desc`;
+ for(const latest of signals){
+  const ai=latest.ai_status==="completed"?latest.ai_decision?.action:null;
+  const structure=latest.indicators.structural;
+  await sql().begin(async tx=>{
+   const target=ai==="buy"?Number(latest.max_exposure):0;
+   if(ai==="buy"||ai==="sell")await tx`update public.technical_paper_books set target=${target},decided_at=case when target<>${target} then now() else decided_at end,last_signal_at=${latest.bar_end} where strategy=${latest.agent_id} and (last_signal_at is null or last_signal_at<${latest.bar_end})`;
+   else await tx`update public.technical_paper_books set last_signal_at=${latest.bar_end} where strategy=${latest.agent_id} and (last_signal_at is null or last_signal_at<${latest.bar_end})`;
+   if(latest.agent_id==="john"&&Number.isFinite(structure?.price)&&Number.isFinite(structure?.sma200)){
+    const target=structure.price>structure.sma200?1:0;
+    await tx`update public.technical_paper_books set target=${target},decided_at=case when target<>${target} then now() else decided_at end,last_signal_at=${latest.bar_end} where strategy='sma200' and (last_signal_at is null or last_signal_at<${latest.bar_end})`;
+   }
+  });
+ }
  return {fills,bars:bars.length,mode:"internal_paper",feeBps:10};
 }
