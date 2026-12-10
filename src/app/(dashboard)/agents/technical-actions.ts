@@ -3,7 +3,7 @@ import {requireBetaOwner} from "@/lib/auth/beta";
 import {sql} from "@/lib/db";
 import {revalidatePath} from "next/cache";
 import {z} from "zod";
-import {runJohnBacktest,monitorJohn} from "@/lib/technical/monitor";
+import {runJohnBacktest,runTechnicalCycle} from "@/lib/technical/monitor";
 import {getConfig,getCurrentExperiment} from "@/lib/data/repo";
 import type {ActionState} from "../settings/actions";
 const frequency=z.enum(["daily","hourly","15min"]);
@@ -22,7 +22,6 @@ export async function saveJohnPolicy(_:ActionState,fd:FormData):Promise<ActionSt
  const exp=await getCurrentExperiment();if(!exp)throw Error("No hay experimento");
  const {config}=await getConfig(exp.id);
  if(enabled&&(run>monthly||monthly>config.budget.monthly_limit_usd||run>config.budget.max_run_cost_usd))throw Error("Los límites deben respetar el presupuesto global");
- if(enabled){const [test]=await sql()`select 1 from technical_backtests limit 1`;if(!test)throw Error("Primero ejecutá y revisá el backtest diario");}
  await sql().begin(async tx=>{await tx`update technical_settings set ai_enabled=${enabled},monthly_limit_usd=${monthly},max_run_usd=${run},updated_at=now() where singleton=true`;await tx`insert into technical_settings_audit(actor,policy) values(${actor.email},${tx.json({ai_enabled:enabled,monthly,run})})`;});
  revalidatePath("/settings");revalidatePath("/agents/technical");return {ok:true,message:"Política de John guardada."};
  }catch(e){return {ok:false,message:(e as Error).message};}
@@ -33,5 +32,5 @@ export async function backtestJohn(_:ActionState):Promise<ActionState>{
 }
 export async function refreshJohn(_:ActionState):Promise<ActionState>{
  await requireBetaOwner();
- try{const r=await monitorJohn();revalidatePath("/agents/technical");return {ok:true,message:JSON.stringify(r).slice(0,240)};}catch(e){return {ok:false,message:(e as Error).message};}
+ try{const r=await runTechnicalCycle();revalidatePath("/agents/technical");return {ok:true,message:JSON.stringify(r).slice(0,240)};}catch(e){return {ok:false,message:(e as Error).message};}
 }
