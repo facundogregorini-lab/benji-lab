@@ -10,8 +10,8 @@ create table if not exists public.technical_agents (
  updated_at timestamptz not null default now()
 );
 alter table public.technical_agents enable row level security;
-insert into public.technical_agents(id,name,frequency,monitoring_enabled,ai_enabled,monthly_limit_usd,max_run_usd) select 'john','John','daily',monitoring_enabled,ai_enabled,monthly_limit_usd,max_run_usd from public.technical_settings where singleton=true on conflict do nothing;
-insert into public.technical_agents(id,name,frequency,monitoring_enabled,ai_enabled,monthly_limit_usd,max_run_usd) select 'aurora','Aurora','hourly',true,true,monthly_limit_usd,max_run_usd from public.technical_agents where id='john' on conflict do nothing;
+insert into public.technical_agents(id,name,frequency,monitoring_enabled,ai_enabled,monthly_limit_usd,max_run_usd) select 'john','John Diario','daily',monitoring_enabled,ai_enabled,monthly_limit_usd,max_run_usd from public.technical_settings where singleton=true on conflict do nothing;
+insert into public.technical_agents(id,name,frequency,monitoring_enabled,ai_enabled,monthly_limit_usd,max_run_usd) select 'aurora','John Intradiario','hourly',true,true,monthly_limit_usd,max_run_usd from public.technical_agents where id='john' on conflict do nothing;
 alter table public.technical_runs add column if not exists agent_id text not null default 'john' references public.technical_agents(id);
 alter table public.technical_runs drop constraint if exists technical_runs_frequency_bar_end_key;
 create unique index if not exists technical_runs_agent_frequency_bar_end on public.technical_runs(agent_id,frequency,bar_end);
