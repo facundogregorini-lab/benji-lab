@@ -2,7 +2,7 @@ import {timingSafeEqual} from "node:crypto";
 import {NextResponse} from "next/server";
 import {env} from "@/lib/env";
 import {runTechnicalCycle} from "@/lib/technical/monitor";
-export const maxDuration=180;
+export const maxDuration=500;
 export const dynamic="force-dynamic";
 export async function GET(req:Request){
  if(process.env.VERCEL_ENV!=="production")return NextResponse.json({error:"production only"},{status:403});
