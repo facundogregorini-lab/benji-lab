@@ -59,5 +59,14 @@ export async function technicalHistory(frequency:Frequency,now=new Date()){
 
 /** Historical research only; caller validates complete regular sessions and latency. */
 export async function intradayHistory(start:string,cutoff:Date){
- return fetchBars("15Min",start,cutoff.toISOString());
+ // Bound individual historical queries to avoid provider-specific page-size limits.
+ // Adjacent windows meet at the same instant; validBars removes duplicate boundary bars.
+ const from=Date.parse(start),end=cutoff.getTime(),step=14*86400000;
+ if(!Number.isFinite(from)||!Number.isFinite(end)||end<=from||end-from>600*86400000)throw Error("Invalid historical window");
+ const all:Bar[]=[];
+ for(let t=from;t<end;t+=step){
+  const next=Math.min(t+step,end);
+  all.push(...await fetchBars("15Min",new Date(t).toISOString(),new Date(next).toISOString()));
+ }
+ return validBars(all);
 }
