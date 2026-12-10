@@ -12,7 +12,8 @@ export function hourlyBacktest(raw:Bar[],dailyRaw:Bar[],sessions:Session[],start
  const groups=new Map<string,Bar[]>();
  for(const b of bars){const d=new Date(b.t),date=nyDate(d),s=byDate.get(date)!;const k=date+":"+Math.floor((nyMinutes(d)-parseHHMM(s.open))/60);const a=groups.get(k)??[];a.push(b);groups.set(k,a);}
  const hourly=[...groups.values()].filter(a=>a.length===4&&a.every((b,i)=>Date.parse(b.t)===Date.parse(a[0].t)+i*900000)).map(a=>({t:a[0].t,o:a[0].o,h:Math.max(...a.map(b=>b.h)),l:Math.min(...a.map(b=>b.l)),c:a[3].c,v:a.reduce((s,b)=>s+b.v,0)}));
- const first=bars.findIndex(b=>nyDate(new Date(b.t))>=start);
+ const barDates=bars.map(b=>nyDate(new Date(b.t))),hourDates=hourly.map(b=>nyDate(new Date(b.t)));
+ const first=barDates.findIndex(d=>d>=start);
  if(first<0||daily.filter(b=>b.t.slice(0,10)<start).length<200||hourly.filter(b=>nyDate(new Date(b.t))<start).length<200)throw Error("Insufficient causal warm-up");
  const lastDate=nyDate(new Date(bars.at(-1)!.t));
  const expected=sessions.filter(s=>s.date>=start&&s.date<=lastDate);
@@ -21,22 +22,23 @@ export function hourlyBacktest(raw:Bar[],dailyRaw:Bar[],sessions:Session[],start
  for(const s of expected){if(counts.get(s.date)!==Math.floor((parseHHMM(s.close)-parseHHMM(s.open))/15))throw Error("Incomplete 15-minute session: "+s.date);}
  const create=()=>({cash:10000,qty:0,peak:10000,drawdown:0,trades:0,last:10000,returns:[] as number[]});
  const books={technical:create(),sma200:create(),spy:create()};
- const fee=costBps/10000;let cursor=0,techTarget=0,baseline=0,day="",previousEquity={technical:10000,sma200:10000,spy:10000};
+ const fee=costBps/10000;let cursor=0,windowStart=0,techTarget=0,baseline=0,day="",previousEquity={technical:10000,sma200:10000,spy:10000};
  const points:{date:string;technical:number;sma200:number;spy:number}[]=[];
  let structural:ReturnType<typeof indicators>|undefined;
  for(let i=first;i<bars.length;i++){
-  const b=bars[i],date=nyDate(new Date(b.t)),time=Date.parse(b.t);
+  const b=bars[i],date=barDates[i],time=Date.parse(b.t);
   if(date!==day){day=date;const prior=daily.filter(x=>x.t.slice(0,10)<date);if(prior.length<200)throw Error("Missing previous daily history");structural=indicators(prior);baseline=structural.price>structural.sma200?1:0;}
   // Discard pre-evaluation signals; only use complete hours with an explicit latency.
   while(cursor<hourly.length&&Date.parse(hourly[cursor].t)+76*60000<=time){
-   const h=hourly[cursor],hdate=nyDate(new Date(h.t));
+   const hdate=hourDates[cursor];
    if(hdate>=start&&hdate===date&&cursor>=199&&structural){
-    const history=hourly.slice(0,cursor+1).filter(x=>nyDate(new Date(x.t))>=addDays(date,-100));
+    const windowDate=addDays(date,-100);while(windowStart<cursor&&hourDates[windowStart]<windowDate)windowStart++;
+    const history=hourly.slice(windowStart,cursor+1);
     if(history.length>=200){const s=technicalSignal(indicators(history),structural);if(s==="buy")techTarget=1;if(s==="sell")techTarget=0;}
    }cursor++;
   }
   const targets={technical:techTarget,sma200:baseline,spy:1};
-  const eod=i===bars.length-1||nyDate(new Date(bars[i+1].t))!==date;
+  const eod=i===bars.length-1||barDates[i+1]!==date;
   for(const key of ["technical","sma200","spy"] as const){
    const book=books[key],target=targets[key];
    if(target===1&&book.qty===0){book.qty=book.cash/(b.o*(1+fee));book.cash=0;book.trades++;}
