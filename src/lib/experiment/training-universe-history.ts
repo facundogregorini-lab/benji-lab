@@ -50,7 +50,7 @@ export async function runUniverseHistory(maxPrice=6,maxSec=10){
  try{
   await seed(PRICE,priceKeys());
   // A current ticker map is only a candidate identity source, never proof of historical identity.
-  let ids=await sql()<{payload:{symbol:string;cik:string}[]}[]>`select payload from training_history_chunks where dataset='sp500_identity_candidates_v1' and chunk_key='sec-current'`;
+  let ids:{payload:{symbol:string;cik:string}[]}[]=await sql()<{payload:{symbol:string;cik:string}[]}[]>`select payload from training_history_chunks where dataset='sp500_identity_candidates_v1' and chunk_key='sec-current'`;
   if(!ids.length&&maxSec>0){
    const map=await fetchCompanyTickers();const payload=universe.flatMap(symbol=>{const v=map.get(symbol);return v?[{symbol,cik:v.cik}]:[];});
    await sql()`insert into training_history_chunks(dataset,chunk_key,source,payload,observations) values('sp500_identity_candidates_v1','sec-current','SEC current ticker map; historical identity NOT verified',${sql().json(payload)},${payload.length}) on conflict do nothing`;ids=[{payload}];
