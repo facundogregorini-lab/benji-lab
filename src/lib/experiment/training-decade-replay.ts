@@ -14,8 +14,8 @@ const ratio=(a:number|null|undefined,b:number|null|undefined)=>a==null||b==null|
 async function ready(){
  const [s]=await sql()<{ready:boolean}[]>`select coalesce((select enabled from training_settings where id),false) and not exists(select 1 from data_cache where key like 'lock:%' and key<>'lock:training-lab' and expires_at>now()) and not exists(select 1 from job_runs where status='running' and started_at>now()-interval '20 minutes') as ready`;return !!s?.ready;
 }
-async function completeDataset(dataset:string,expected?:number){
- const [r]=await sql()<{n:number;done:number}[]>`select count(*)::int n,count(*) filter(where status='completed')::int done from training_history_tasks where dataset=${dataset}`;
+async function completeDataset(dataset:string,expected?:number,allowUnavailable=false){
+ const [r]=await sql()<{n:number;done:number}[]>`select count(*)::int n,count(*) filter(where status='completed' or (${allowUnavailable} and status='unavailable'))::int done from training_history_tasks where dataset=${dataset}`;
  return r.n>0&&r.n===r.done&&(expected===undefined||r.n===expected);
 }
 async function claim(kind:string,protocol:string){
@@ -59,7 +59,7 @@ export async function runDecadeReplay(){
    await save(ed,r);result.ed={status:"completed",sessions:r.test_sessions,predictions:r.test_predictions,accuracy:r.accuracy,brier:r.brier,baseBrier:r.base_brier,selected:r.selected_signals,minCoverage:r.minCoverage};
   }catch(e){await fail(ed,e);result.ed={status:"failed",error:String(e)};}}else result.ed={status:"unchanged"};
   if(!await ready())return {status:"partial",result};
-  if(!await completeDataset(IDENTITY,43)||!await completeDataset(SEC)||!await completeDataset(FIRST)){return {status:"partial",result,reason:"SEC identity/fundamental acquisition incomplete"};}
+  if(!await completeDataset(IDENTITY,43)||!await completeDataset(SEC,undefined,true)||!await completeDataset(FIRST,undefined,true)){return {status:"partial",result,reason:"SEC identity/fundamental acquisition incomplete"};}
   const ids=await sql()<{payload:Identity[]}[]>`select payload from training_history_chunks where dataset=${IDENTITY}`;
   const bySymbol=new Map<string,Identity[]>();for(const {payload} of ids)for(const e of payload){const a=bySymbol.get(e.symbol)??[];a.push(e);bySymbol.set(e.symbol,a);}
   const filings=new Map<string,Filing>();
