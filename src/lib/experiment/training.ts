@@ -8,10 +8,11 @@ import {backtest} from "@/lib/technical/indicators";
 export async function trainingAuditSummary(){
  return sql()`select distinct on(kind) kind,protocol,data_cutoff::text,status,ai_cost_usd::float8,result-'daily'-'points' as summary,error from training_runs order by kind,data_cutoff desc,started_at desc`;
 }
-export async function runTraining(now=new Date()){
+export async function runTraining(now=new Date(), options:{trigger?:"cron"|"manual"}={}){
+ const manual=options.trigger==="manual";
  const p=nyParts(now);
  // Only weekends / late night. Production is never required to acquire this lock.
- if(p.weekday!==0&&p.weekday!==6&&p.hour>=5&&p.hour<21)return {status:"skipped",reason:"production priority"};
+ if(!manual&&p.weekday!==0&&p.weekday!==6&&p.hour>=5&&p.hour<21)return {status:"skipped",reason:"production priority"};
  const [settings]=await sql()< {enabled:boolean}[]>`select enabled from training_settings where id`;
  if(!settings?.enabled)return {status:"skipped",reason:"paused"};
  const [busy]=await sql()< {busy:boolean}[]>`select exists(select 1 from data_cache where key like 'lock:%' and key<>'lock:training-lab' and expires_at>now()) or exists(select 1 from job_runs where status='running' and started_at>now()-interval '20 minutes') as busy`;
@@ -20,7 +21,8 @@ export async function runTraining(now=new Date()){
  const lock=await sql()`insert into data_cache(key,value,source,expires_at) values ('lock:training-lab',${sql().json({token})},'training-lock',now()+interval '10 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
  if(!lock.length)return {status:"skipped",reason:"training running"};
  try{
-  const cutoff=p.hour>=21?p.date:addDays(p.date,-1);
+  // Manual runs may use today only after the regular NYSE close plus a one-hour buffer.
+  const cutoff=p.hour>=(manual?17:21)?p.date:addDays(p.date,-1);
   const [row]=await sql()< {d:string|null}[]>`select max(date)::text d from price_bars where symbol='SPY' and adjustment='all' and not is_mock and date<=${cutoff}`;
   if(!row?.d)return {status:"skipped",reason:"no data"};
   const results:Record<string,string>={};
@@ -38,11 +40,12 @@ export async function runTraining(now=new Date()){
    });results.ed="completed";
   }catch(e){await fail(ed,e);results.ed="failed";}}else results.ed="unchanged";
   // Check priority again before fetching external data.
-  const [active]=await sql()< {busy:boolean;enabled:boolean}[]>`select exists(select 1 from data_cache where key like 'lock:%' and key<>'lock:training-lab' and expires_at>now()) as busy,(select enabled from training_settings where id) as enabled`;
+  const [active]=await sql()< {busy:boolean;enabled:boolean}[]>`select exists(select 1 from data_cache where key like 'lock:%' and key<>'lock:training-lab' and expires_at>now()) or exists(select 1 from job_runs where status='running' and started_at>now()-interval '20 minutes') as busy,(select enabled from training_settings where id) as enabled`;
   if(active?.busy||!active?.enabled)return {status:"partial",results};
   const john=await claim("john_daily","john-fixed-rule-2023-v1",row.d);
   if(john){try{
-   const bars=await dailyHistory("2016-01-01",new Date(row.d+"T23:59:00Z"));
+   const bars=await dailyHistory("2016-01-01",new Date(Math.min(now.getTime(),Date.parse(row.d+"T23:59:00Z"))));
+   if(!bars[0]||bars[0].t.slice(0,10)>"2016-01-08")throw Error("SPY adjusted history incomplete: expected data from January 2016");
    if(bars.at(-1)?.t.slice(0,10)!==row.d)throw Error("SPY adjusted data not complete at cutoff");
    const result={...backtest(bars,"2023-01-01",10),source:"Alpaca SIP / adjusted all",limitations:["Fixed deterministic filter, not LLM decisions.","Next-open simulation, 10 bps each side, zero cash yield.","Historical proxy; does not reproduce live feed delays or prove alpha."]};
    await sql().begin(async tx=>{
