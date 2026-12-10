@@ -1,0 +1,69 @@
+import "server-only";
+import OpenAI from "openai";
+import {randomUUID} from "node:crypto";
+import {z} from "zod";
+import {sql} from "@/lib/db";
+import {env,flags} from "@/lib/env";
+import {getConfig,getCurrentExperiment,aiCostForMonth} from "@/lib/data/repo";
+import {monthOf,nyDate} from "@/lib/calendar/time";
+import {pricingFor} from "@/lib/experiment/analysis";
+import {costUsd,worstCaseCallCost} from "@/lib/agent/pricing";
+import {indicators,technicalSignal,backtest,type Frequency} from "./indicators";
+import {technicalHistory,dailyHistory} from "./data";
+export type TechnicalSettings={frequency:Frequency;monitoring_enabled:boolean;ai_enabled:boolean;monthly_limit_usd:string|number;max_run_usd:string|number};
+export async function technicalSettings(){const [s]=await sql()<TechnicalSettings[]>`select frequency,monitoring_enabled,ai_enabled,monthly_limit_usd,max_run_usd from public.technical_settings where singleton=true`;if(!s)throw Error("Configuración John no disponible");return s;}
+const outputSchema=z.object({action:z.enum(["buy","sell","hold"]),conviction:z.number().min(0).max(1),rationale:z.string().min(1).max(3000),invalidation:z.string().min(1).max(1000)});
+const responseSchema={type:"object",additionalProperties:false,required:["action","conviction","rationale","invalidation"],properties:{action:{type:"string",enum:["buy","sell","hold"]},conviction:{type:"number"},rationale:{type:"string"},invalidation:{type:"string"}}};
+async function review(id:string,s:TechnicalSettings,payload:object,signal:string){
+ // Shared with the existing fundamental analysis lock. On unknown billing outcomes retain the reservation.
+ const token=randomUUID();
+ const lock=await sql()`insert into data_cache(key,value,source,expires_at) values ('lock:agent-analysis',${sql().json({token})},'analysis-lock',now()+interval '15 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
+ if(!lock.length){await sql()`update technical_runs set ai_status='busy' where id=${id}`;return;}
+ try{
+  const current=await technicalSettings();const exp=await getCurrentExperiment();
+  if(!exp||exp.status!=="active"||!flags.hasOpenAI()||!current.ai_enabled||!current.monitoring_enabled||current.frequency!==s.frequency){await sql()`update technical_runs set ai_status='disabled' where id=${id}`;return;}
+  const {config}=await getConfig(exp.id);
+  if(config.kill_switch||!config.agent_enabled){await sql()`update technical_runs set ai_status='paused' where id=${id}`;return;}
+  const month=monthOf(nyDate());const spent=await aiCostForMonth(month);
+  const [own]=await sql()<{n:number}[]>`select coalesce(sum(cost_usd),0)::float8 n from technical_runs where to_char(created_at at time zone 'America/New_York','YYYY-MM')=${month}`;
+  const cap=Math.min(Number(current.max_run_usd),Number(current.monthly_limit_usd)-Number(own?.n??0),config.budget.monthly_limit_usd-spent,config.budget.max_run_cost_usd);
+  if(cap<.01){await sql()`update technical_runs set ai_status='budget' where id=${id}`;return;}
+  const model=config.model,pricing=pricingFor(model),client=new OpenAI({apiKey:env().OPENAI_API_KEY!,maxRetries:0,timeout:90000});
+  const instructions="Sos John, agente experimental de análisis técnico de SPY. Usá sólo las velas cerradas e indicadores suministrados. Marco: tendencia, momentum, volatilidad, soportes y resistencias, canales y volumen. Fibonacci, RSI y MACD son evidencia complementaria, no certezas. Sin análisis fundamental, sin cortos, sin apalancamiento. La señal determinística es un filtro duro: sólo podés confirmarla o elegir hold; nunca invertir su dirección. Si no hay evidencia suficiente, hold. Explicá una tesis breve y verificable y la condición que la invalidaría. No afirmes probabilidades ni inventes datos. No estás ejecutando operaciones. Respondé en español.";
+  const input=JSON.stringify(payload),text={format:{type:"json_schema" as const,name:"technical_review",schema:responseSchema,strict:true}};
+  const maxOutput=4000;
+  const count=await client.responses.inputTokens.count({model,instructions,input,text});
+  const reserve=worstCaseCallCost(count.input_tokens,maxOutput,pricing);
+  if(count.input_tokens>12000||!Number.isFinite(reserve)||reserve>cap){await sql()`update technical_runs set ai_status='budget' where id=${id}`;return;}
+  await sql()`update technical_runs set ai_status='reserved',cost_usd=${reserve},model=${model} where id=${id}`;
+  const response=await client.responses.create({model,instructions,input,text,reasoning:{effort:config.reasoning_effort_daily},max_output_tokens:maxOutput,store:false});
+  const u=response.usage;
+  const cost=u?costUsd({input_tokens:u.input_tokens??0,cached_tokens:u.input_tokens_details?.cached_tokens??0,cache_write_tokens:u.input_tokens_details?.cache_write_tokens??0,output_tokens:u.output_tokens??0,reasoning_tokens:u.output_tokens_details?.reasoning_tokens??0},pricing):reserve;
+  let decision:z.infer<typeof outputSchema>|null=null;
+  try{if(response.status==="completed"&&cost<=cap){const parsed=outputSchema.parse(JSON.parse(response.output_text));if(parsed.action==="hold"||parsed.action===signal)decision=parsed;}}catch{/* invalid output stays rejected */}
+  await sql()`update technical_runs set ai_status=${decision?"completed":"rejected"},ai_decision=${sql().json(decision as never)},cost_usd=${Math.max(0,cost)},model=${response.model} where id=${id}`;
+ }catch{await sql()`update technical_runs set ai_status='failed' where id=${id}`;}
+ finally{await sql()`update data_cache set expires_at=now() where key='lock:agent-analysis' and value->>'token'=${token}`;}
+}
+export async function monitorJohn(now=new Date()){
+ const s=await technicalSettings();
+ if(!s.monitoring_enabled)return {skipped:"John pausado"};
+ const exp=await getCurrentExperiment();if(!exp||exp.status!=="active")return {skipped:"Experimento no activo"};
+ const {config}=await getConfig(exp.id);if(config.kill_switch)return {skipped:"kill switch"};
+ const history=await technicalHistory(s.frequency,now);if(!history)return {skipped:"Sin vela completa nueva en sesión"};
+ const features=indicators(history.bars),structural=indicators(history.daily);
+ const signal=technicalSignal(features,structural);
+ const payload={version:"john-v1.0",symbol:"SPY",frequency:s.frequency,barEnd:history.barEnd,feed:history.feed,features,structural,recent:history.bars.slice(-40),signal};
+ const prior=await sql()<{signal:string}[]>`select signal from technical_runs where frequency=${s.frequency} and bar_end<${history.barEnd} order by bar_end desc limit 1`;
+ const event=signal!=="hold"&&signal!==prior[0]?.signal;
+ const [row]=await sql()<{id:string}[]>`insert into technical_runs(frequency,bar_end,indicators,signal,ai_status) values(${s.frequency},${history.barEnd},${sql().json(payload as never)},${signal},${s.ai_enabled&&event?"pending":"not_requested"}) on conflict(frequency,bar_end) do nothing returning id`;
+ if(!row)return {skipped:"Vela ya registrada"};
+ if(s.ai_enabled&&event)await review(row.id,s,payload,signal);
+ return {id:row.id,signal,barEnd:history.barEnd,aiRequested:s.ai_enabled&&event,mode:"research_only"};
+}
+export async function runJohnBacktest(){
+ const bars=await dailyHistory("2016-01-01",new Date(Date.now()-16*60000));
+ const result=backtest(bars);
+ await sql()`insert into technical_backtests(result) values(${sql().json(result as never)})`;
+ return result;
+}
