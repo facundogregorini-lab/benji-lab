@@ -52,6 +52,10 @@
     {
       "path": "/api/cron/training",
       "schedule": "30 4 * * 6"
+    },
+    {
+      "path": "/api/cron/training-history",
+      "schedule": "0 3,5 * * *"
     }
   ]
 }
