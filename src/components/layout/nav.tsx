@@ -11,7 +11,8 @@ const LINKS = [
  {href:"/transactions",label:"Órdenes",icon:ArrowLeftRight},
  {href:"/journal",label:"Historial",icon:BookOpen},
  {href:"/experiment",label:"Metodología",icon:ClipboardList},
- {href:"/settings",label:"Ajustes",icon:Settings},
+ {href:"/agents",label:"Agentes de inversión",icon:Brain},
+ {href:"/settings",label:"Configuración",icon:Settings},
 ];
 export function Nav({showInvitations=false}:{showInvitations?:boolean}){
  const links=showInvitations?[...LINKS,{href:"/invitations",label:"Invitaciones",icon:UserPlus}]:LINKS;
