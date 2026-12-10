@@ -1,3 +1,6 @@
+import {betaOwner} from "@/lib/auth/beta";
+import {loadTechnicalOverview} from "@/lib/dashboard/technical-overview";
+import {TechnicalPortfolio} from "@/components/technical-portfolio";
 import { requireAdmin } from "@/lib/auth/server";
 import { getCurrentExperiment, getLatestUniverse, getParticipants, getSnapshots } from "@/lib/data/repo";
 import { portfolioContext } from "@/lib/intelligence/context";
@@ -22,11 +25,17 @@ function Metric({ label, m, fmt }: { label: string; m: MetricValue; fmt: (x: num
 }
 
 export default async function PortfolioPage({ searchParams }: PageProps<"/portfolio">) {
-  await requireAdmin();
+  const viewer=await requireAdmin();
   const exp = await getCurrentExperiment();
   if (!exp) return <Empty title="No hay experimento" />;
   const parts = (await getParticipants(exp.id)).filter((p) => p.kind !== "passive_benchmark");
   const sp = await searchParams;
+  const books=!viewer.devBypass&&await betaOwner(viewer.email)?await loadTechnicalOverview(true):[];
+  const technical=books.filter(t=>t.frequency);
+  const selected=technical.find(t=>"tech-"+t.strategy===sp.p);
+  if(selected)return <><PageHeader title="Carteras" description="Capital, posiciones y operaciones por agente."/><ParticipantTabs parts={parts} technical={technical} current={"tech-"+selected.strategy} base="/portfolio"/><TechnicalPortfolio agent={selected} benchmark={books.find(t=>t.strategy==="spy")}/></>;
+  if(!parts.length&&technical.length)return <><PageHeader title="Carteras"/><ParticipantTabs parts={parts} technical={technical} current={"tech-"+technical[0].strategy} base="/portfolio"/><TechnicalPortfolio agent={technical[0]} benchmark={books.find(t=>t.strategy==="spy")}/></>;
+  if(!parts.length)return <Empty title="No hay carteras"/>;
   const p = parts.find((x) => x.slug === sp.p) ?? parts[0];
   const bm = (await getParticipants(exp.id)).find((x) => x.kind === "passive_benchmark")!;
   const universe = await getLatestUniverse();
@@ -41,8 +50,8 @@ export default async function PortfolioPage({ searchParams }: PageProps<"/portfo
 
   return (
     <>
-      <PageHeader title="Carteras" description="Posiciones valuadas con el último cierre disponible. El libro interno (ledger) es la fuente de verdad." />
-      <ParticipantTabs parts={parts} current={p.slug} base="/portfolio" />
+      <PageHeader title="Carteras" description="Capital, posiciones y operaciones por agente." />
+      <ParticipantTabs parts={parts} technical={technical} current={p.slug} base="/portfolio" />
       {!port || port.total_value === 0 ? (
         <Card>
           <Empty title="Sin capital todavía">El capital de USD 10.000 se deposita cuando se inicia el experimento.</Empty>
