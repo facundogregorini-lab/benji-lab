@@ -130,6 +130,8 @@ export async function saveAgentProfileAction(_: ActionState, fd: FormData): Prom
       model:existing?.model??config.model,
       mandate:String(fd.get("mandate")??"").trim()||"Aplicar la metodología general de Benji.",
       risk_profile:String(fd.get("risk_profile")??existing?.risk_profile??"moderate"),
+      methodology:String(fd.get("methodology")??existing?.methodology??"fundamental"),
+      execution_backend:(fd.get("methodology")??existing?.methodology)==="hybrid"?"internal_paper":"alpaca_paper",
       risk:{...config.risk,position_limit_mode:String(fd.get("position_limit_mode")??"fixed"),sector_limit_mode:String(fd.get("sector_limit_mode")??"fixed"),count_limit_mode:String(fd.get("count_limit_mode")??"fixed"),max_position_weight:pct(fd,"max_position_weight"),max_sector_weight:pct(fd,"max_sector_weight"),max_positions:num(fd,"max_positions")},
       analysis_frequency:String(fd.get("analysis_frequency")),
       rebalance_frequency:String(fd.get("rebalance_frequency")),
