@@ -42,6 +42,8 @@ export const agentProfileSchema = z.object({
   name: z.string().trim().min(2).max(60),
   model: z.string().trim().min(1).max(120),
   mandate: z.string().trim().min(10).max(6000),
+  methodology:z.enum(["fundamental","hybrid"]).optional(),
+  execution_backend:z.enum(["alpaca_paper","internal_paper"]).optional(),
   risk_profile: z.enum(["conservative","moderate","aggressive"]).optional(),
   research:researchConfigSchema.optional(),
   reasoning_effort_daily:reasoningEffort.optional(),
@@ -49,12 +51,12 @@ export const agentProfileSchema = z.object({
   risk: riskConfigSchema,
   analysis_frequency: z.enum(["daily","weekly_only"]),
   rebalance_frequency: z.enum(["weekly","biweekly","monthly"]),
-  max_run_cost_usd: z.number().min(.01).max(2.5).default(1),
+  max_run_cost_usd: z.number().min(.01).max(5).default(1),
   monthly_limit_usd: z.number().min(.01).max(30).default(10),
   account_slot: z.number().int().min(2).max(4).optional(),
   account_fingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   status: z.enum(["draft","active"]),
-}).refine(p=>p.status==="draft" ? !p.account_slot&&!p.account_fingerprint : !!p.account_slot&&!!p.account_fingerprint,"Active profiles require verified account identity; drafts cannot bind a broker");
+}).refine(p=>p.status==="draft" || p.execution_backend==="internal_paper" ? !p.account_slot&&!p.account_fingerprint : !!p.account_slot&&!!p.account_fingerprint,"Active profiles require verified account identity; drafts cannot bind a broker");
 export type AgentProfile = z.infer<typeof agentProfileSchema>;
 
 export const experimentConfigSchema = z.object({
@@ -98,9 +100,9 @@ export const experimentConfigSchema = z.object({
 }).superRefine((c,ctx)=>{
  const active=c.agent_profiles.filter(a=>a.status==="active");
  for(const key of ["id","name","account_slot","account_fingerprint"] as const){
- const values=active.map(a=>a[key]);if(new Set(values).size!==values.length)ctx.addIssue({code:"custom",message:"Duplicate active agent "+key,path:["agent_profiles"]});
+ const values=active.map(a=>a[key]).filter(v=>v!=null);if(new Set(values).size!==values.length)ctx.addIssue({code:"custom",message:"Duplicate active agent "+key,path:["agent_profiles"]});
  }
- if(active.some(a=>a.account_fingerprint===c.primary_account_fingerprint))ctx.addIssue({code:"custom",message:"Primary account reused",path:["agent_profiles"]});
+ if(active.some(a=>a.account_fingerprint&&a.account_fingerprint===c.primary_account_fingerprint))ctx.addIssue({code:"custom",message:"Primary account reused",path:["agent_profiles"]});
 });
 
 export type RiskConfig = z.infer<typeof riskConfigSchema>;
