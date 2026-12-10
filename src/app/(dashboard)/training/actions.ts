@@ -27,7 +27,7 @@ export async function runTrainingNow(_previous:{message:string;ok:boolean}, _for
    return {message:reasons[result.reason??""]??"No se inició el entrenamiento.",ok:false};
   }
   const labels:Record<string,string>={completed:"completado",unchanged:"ya evaluado",failed:"falló"};
-  const summary=Object.entries(result.results??{}).map(([key,value])=>(key==="ed"?"Ed":key==="john"?"John Diario":key)+": "+(labels[value]??value)).join(" · ");
+  const summary=Object.entries(result.results??{}).map(([key,value])=>(key==="ed"?"Ed":key==="john"?"John Diario":key==="hourly"?"John Intradiario":key)+": "+(labels[value]??value)).join(" · ");
   const failed=Object.values(result.results??{}).includes("failed");
   return {message:(result.status==="partial"?"Ejecución parcial: ":"")+(summary||"Sin nuevos resultados.")+(failed?". Revisá los detalles del historial.":""),ok:result.status==="finished"&&!failed};
  }catch(e){
