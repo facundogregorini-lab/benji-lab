@@ -45,7 +45,7 @@ function Check({ label, hint, ...p }: { label: string; hint?: string } & React.C
 
 function ConcentrationFields({risk}:{risk:ExperimentConfig["risk"]}){
  return <>
- <Field label="Peso máximo por activo" hint="Sólo se aplica el número si elegís Fijo."><Select name="position_limit_mode" defaultValue={risk.position_limit_mode??"fixed"}><option value="fixed">Fijo</option><option value="model">Definido por Astra</option></Select><Input className="mt-2" name="max_position_weight" type="number" min={1} max={100} step={.5} required defaultValue={risk.max_position_weight*100}/></Field>
+ <Field label="Peso máximo por activo (%)" hint="Sólo se aplica el número si elegís Fijo."><Select name="position_limit_mode" defaultValue={risk.position_limit_mode??"fixed"}><option value="fixed">Fijo</option><option value="model">Definido por Astra</option></Select><Input className="mt-2" name="max_position_weight" type="number" min={1} max={100} step={.5} required defaultValue={risk.max_position_weight*100}/></Field>
  <Field label="Peso máximo por sector (%)" hint="Sólo se aplica el número si elegís Fijo."><Select name="sector_limit_mode" defaultValue={risk.sector_limit_mode??"fixed"}><option value="fixed">Fijo</option><option value="model">Definido por Astra</option></Select><Input className="mt-2" name="max_sector_weight" type="number" min={5} max={100} step={.5} required defaultValue={risk.max_sector_weight*100}/></Field>
  <Field label="Cantidad máxima de activos" hint="Sólo se aplica el número si elegís Fijo."><Select name="count_limit_mode" defaultValue={risk.count_limit_mode??"fixed"}><option value="fixed">Fijo</option><option value="model">Definido por Astra</option></Select><Input className="mt-2" name="max_positions" type="number" min={1} max={600} step={1} required defaultValue={risk.max_positions}/></Field>
  </>;
@@ -189,6 +189,23 @@ export default async function SettingsPage() {
                   <ConcentrationFields risk={c.risk}/>
                   <Field label="Turnover rebalanceo %"><Input name="max_turnover_rebalance" type="number" step="1" defaultValue={c.risk.max_turnover_rebalance * 100} /></Field>
                   <Field label="Turnover extraordinario %"><Input name="max_turnover_extraordinary" type="number" step="1" defaultValue={c.risk.max_turnover_extraordinary * 100} /></Field>
+                </div>
+              </div>
+              <div className="mt-6 border-t border-border pt-5">
+                <h3 className="text-base font-semibold">Investigación y presupuesto de contexto</h3>
+                <p className="mt-1 text-sm text-muted">El investigador prepara evidencia; el decisor conserva el contexto original y puede consultar cualquier herramienta. Ambos comparten el tope por análisis.</p>
+                <div className="mt-4"><Check name="research_enabled" defaultChecked={c.research.enabled} label="Habilitar investigador independiente" hint="Sólo prepara consultas, no recomienda órdenes."/></div>
+                <div className="mt-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
+                  <Field label="Modelo investigador"><Select name="research_model" defaultValue={c.research.model}><option value="gpt-6.2-sol">GPT-6.2 Sol</option><option value="gpt-6.2-astra">GPT-6.2 Astra</option></Select></Field>
+                  <Field label="Esfuerzo investigador"><Select name="research_effort" defaultValue={c.research.reasoning_effort}>{EFFORTS.map(e=><option key={e}>{e}</option>)}</Select></Field>
+                  <Field label="Salida investigador (tokens)"><Input name="research_output_tokens" type="number" min={1000} max={12000} required defaultValue={c.research.max_output_tokens}/></Field>
+                  <Field label="Consultas investigador"><Input name="research_tool_calls" type="number" min={1} max={30} required defaultValue={c.research.max_tool_calls}/></Field>
+                  <Field label="Máx. evidencia (caracteres)"><Input name="research_evidence_chars" type="number" min={4000} max={80000} required defaultValue={c.research.max_evidence_chars}/></Field>
+                  <Field label="Presupuesto investigador (%)"><Input name="research_budget_pct" type="number" min={5} max={50} required defaultValue={c.research.budget_fraction*100}/></Field>
+                  <Field label="Entrada máxima decisor (tokens)"><Input name="max_input_tokens" type="number" min={10000} max={120000} required defaultValue={c.agent.max_input_tokens}/></Field>
+                  <Field label="Salida máxima decisor (tokens)"><Input name="max_output_tokens" type="number" min={1000} max={128000} required defaultValue={c.agent.max_output_tokens}/></Field>
+                  <Field label="Consultas decisor diarias"><Input name="max_tool_calls_daily" type="number" min={0} max={60} required defaultValue={c.agent.max_tool_calls_daily}/></Field>
+                  <Field label="Consultas decisor semanales"><Input name="max_tool_calls_weekly" type="number" min={0} max={80} required defaultValue={c.agent.max_tool_calls_weekly}/></Field>
                 </div>
               </div>
               <div className="mt-4 max-w-xl">
