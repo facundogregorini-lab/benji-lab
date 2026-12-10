@@ -170,7 +170,8 @@ export async function aiCostForMonth(month: string,participantId?:string): Promi
     where to_char(occurred_at at time zone 'America/New_York', 'YYYY-MM') = ${month} and not is_mock ${participantId ? sql()`and participant_id=${participantId}` : sql()``}`;
   const technical=participantId?0:Number((await sql()<{c:number|null}[]>`select coalesce(sum(cost_usd),0) as c from public.technical_runs where to_char(created_at at time zone 'America/New_York','YYYY-MM')=${month}`)[0]?.c??0);
   const audit=participantId?0:Number((await sql()<{c:number|null}[]>`select coalesce(sum(cost_usd),0) as c from public.benchy_audits where to_char(audit_date,'YYYY-MM')=${month}`)[0]?.c??0);
-  return Number(r[0]?.c ?? 0)+technical+audit;
+  const ed=participantId?0:Number((await sql()<{c:number|null}[]>`select coalesce(sum(cost_usd),0) c from public.ed_runs where to_char(session_date,'YYYY-MM')=${month}`)[0]?.c??0);
+  return Number(r[0]?.c ?? 0)+technical+audit+ed;
 }
 
 export async function aiCostTotal(participantId: string, upTo?: string): Promise<number> {
