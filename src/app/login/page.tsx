@@ -1,6 +1,7 @@
 import Link from "next/link";
+import {BetaRequestDialog} from "./beta-request-dialog";
 import {ChartNoAxesCombined, ArrowLeft, ShieldCheck} from "lucide-react";
-import { sendOtp, verifyOtp, requestBetaAccess } from "./actions";
+import { sendOtp, verifyOtp } from "./actions";
 import { Button, Card, Input, Label } from "@/components/ui";
 
 const ERRORS: Record<string,string> = {
@@ -26,7 +27,7 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
           <Button type="submit" className="w-full">{sp.sent ? "Ingresar" : "Enviar código"}</Button>
         </form>
         {sp.sent && <Link className="mt-4 block text-xs underline" href="/login">Solicitar otro código</Link>}
-        <details open={sp.request==="received"||sp.error==="forbidden"||sp.request==="1"} className="mt-5 rounded-xl border border-border p-4"><summary className="cursor-pointer text-sm font-semibold text-accent">¿Todavía no estás autorizado? Solicitar acceso a Benji Beta</summary>{sp.request==="received"?<p role="status" className="mt-3 text-sm text-muted">Solicitud recibida si el correo es válido. El administrador revisará tu acceso.</p>:<form action={requestBetaAccess} className="mt-3 space-y-3"><Label htmlFor="request-email">Tu correo</Label><Input id="request-email" name="email" type="email" required autoComplete="email"/><input name="website" className="hidden" tabIndex={-1} autoComplete="off" aria-hidden="true"/><Button type="submit" className="w-full">Pedir autorización</Button></form>}</details><p className="mt-6 flex items-center gap-2 border-t border-border pt-4 text-xs text-muted"><ShieldCheck size={16} className="text-pos"/>Acceso mediante código de un solo uso.</p>
+        <BetaRequestDialog autoOpen={sp.request==="received"||sp.error==="forbidden"||sp.request==="1"} received={sp.request==="received"}/><p className="mt-6 flex items-center gap-2 border-t border-border pt-4 text-xs text-muted"><ShieldCheck size={16} className="text-pos"/>Acceso mediante código de un solo uso.</p>
       </Card>
     </div>
   );
