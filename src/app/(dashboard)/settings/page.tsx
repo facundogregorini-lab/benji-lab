@@ -43,6 +43,13 @@ function Check({ label, hint, ...p }: { label: string; hint?: string } & React.C
   );
 }
 
+function ConcentrationFields({risk}:{risk:ExperimentConfig["risk"]}){
+ return <>
+ <Field label="Peso máximo por activo" hint="Sólo se aplica el número si elegís Fijo."><Select name="position_limit_mode" defaultValue={risk.position_limit_mode??"fixed"}><option value="fixed">Fijo</option><option value="model">Definido por Astra</option></Select><Input className="mt-2" name="max_position_weight" type="number" min={1} max={100} step={.5} required defaultValue={risk.max_position_weight*100}/></Field>
+ <Field label="Peso máximo por sector (%)" hint="Sólo se aplica el número si elegís Fijo."><Select name="sector_limit_mode" defaultValue={risk.sector_limit_mode??"fixed"}><option value="fixed">Fijo</option><option value="model">Definido por Astra</option></Select><Input className="mt-2" name="max_sector_weight" type="number" min={5} max={100} step={.5} required defaultValue={risk.max_sector_weight*100}/></Field>
+ <Field label="Cantidad máxima de activos" hint="Sólo se aplica el número si elegís Fijo."><Select name="count_limit_mode" defaultValue={risk.count_limit_mode??"fixed"}><option value="fixed">Fijo</option><option value="model">Definido por Astra</option></Select><Input className="mt-2" name="max_positions" type="number" min={1} max={600} step={1} required defaultValue={risk.max_positions}/></Field>
+ </>;
+}
 function ProfileFields({config,profile}:{config:ExperimentConfig;profile?:AgentProfile}){
  const risk=profile?.risk??config.risk;
  return <div className="space-y-3">
@@ -52,9 +59,7 @@ function ProfileFields({config,profile}:{config:ExperimentConfig;profile?:AgentP
  <Field label="Modelo"><Input name="model" required defaultValue={profile?.model??config.model} maxLength={120}/></Field></div>
  <Field label="Mandato de inversión" hint="Objetivo, criterios de selección, horizonte y condiciones para comprar o vender. No incluyas credenciales."><textarea name="mandate" required minLength={10} maxLength={6000} rows={5} defaultValue={profile?.mandate??""} className="w-full rounded-xl border border-border bg-bg px-3 py-2 text-base" placeholder="Definí las reglas de esta estrategia..."/></Field>
  <div className="grid grid-cols-2 gap-3">
- <Field label="Máx. por activo (%)"><Input name="max_position_weight" type="number" required min={1} max={100} step={.5} defaultValue={risk.max_position_weight*100}/></Field>
- <Field label="Máx. por sector (%)"><Input name="max_sector_weight" type="number" required min={5} max={100} step={.5} defaultValue={risk.max_sector_weight*100}/></Field>
- <Field label="Máx. posiciones"><Input name="max_positions" required type="number" min={1} max={100} defaultValue={risk.max_positions}/></Field>
+ <ConcentrationFields risk={risk}/>
  <Field label="Análisis"><Select name="analysis_frequency" defaultValue={profile?.analysis_frequency??config.analysis_frequency}><option value="daily">Diario</option><option value="weekly_only">Semanal</option></Select></Field>
  <Field label="Tope mensual del agente (USD)"><Input name="agent_monthly_limit_usd" type="number" required min={.01} max={30} step={.01} defaultValue={profile?.monthly_limit_usd??10}/></Field>
  <Field label="Tope IA por análisis (USD)"><Input name="max_run_cost_usd" type="number" required min={.01} max={2.5} step={.01} defaultValue={profile?.max_run_cost_usd??1}/></Field>
@@ -136,7 +141,7 @@ export default async function SettingsPage() {
         </Card>
 
         <Card className="xl:col-span-2">
-          <CardHeader title="Reglas del experimento" description="El modelo no puede modificar estos valores. Con el experimento activo, cada cambio exige un motivo." />
+          <CardHeader title="Reglas del experimento" description="Los límites fijos son inmutables; Astra puede definir sólo los límites expresamente delegados. Cada cambio exige un motivo." />
           <CardBody>
             <ActionForm action={saveSettingsAction} submit="Guardar nueva versión" variant="primary">
               <div className="grid gap-x-6 gap-y-4 md:grid-cols-2 xl:grid-cols-4">
@@ -181,9 +186,7 @@ export default async function SettingsPage() {
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-2 self-start">
-                  <Field label="Máx. por activo %"><Input name="max_position_weight" type="number" step="0.5" defaultValue={c.risk.max_position_weight * 100} /></Field>
-                  <Field label="Máx. por sector %"><Input name="max_sector_weight" type="number" step="0.5" defaultValue={c.risk.max_sector_weight * 100} /></Field>
-                  <Field label="Máx. posiciones"><Input name="max_positions" type="number" step="1" defaultValue={c.risk.max_positions} /></Field>
+                  <ConcentrationFields risk={c.risk}/>
                   <Field label="Turnover rebalanceo %"><Input name="max_turnover_rebalance" type="number" step="1" defaultValue={c.risk.max_turnover_rebalance * 100} /></Field>
                   <Field label="Turnover extraordinario %"><Input name="max_turnover_extraordinary" type="number" step="1" defaultValue={c.risk.max_turnover_extraordinary * 100} /></Field>
                 </div>
