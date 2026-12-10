@@ -1,9 +1,29 @@
 import Link from "next/link";
+import {redirect} from "next/navigation";
+import {neonAuth} from "@/lib/auth/server";
+import {approvedGuest} from "@/lib/auth/beta";
+import {adminEmails,flags} from "@/lib/env";
+import {sql} from "@/lib/db";
+async function signedInDestination(){
+ if(!flags.hasNeonAuth()||!flags.hasDatabase())return null;
+ try{
+  const {data,error}=await neonAuth().getSession();
+  const email=data?.user?.email?.toLowerCase();
+  if(error||!email||data?.user?.emailVerified!==true)return null;
+  if(adminEmails().includes(email)){
+   const rows=await sql()`select 1 from public.app_admins where lower(email)=${email} limit 1`;
+   return rows.length?"/dashboard":null;
+  }
+  return await approvedGuest(email)?"/beta":null;
+ }catch{return null;}
+}
 import {ChartNoAxesCombined, ArrowLeft, ShieldCheck} from "lucide-react";
 import {sendOtp,verifyOtp,requestBetaAccess} from "./actions";
 import {Button,Card,Input,Label} from "@/components/ui";
 const ERRORS:Record<string,string>={config:"El acceso privado todavía no está configurado.",forbidden:"Tu cuenta todavía no tiene acceso.",callback:"Solicitá un código nuevo.",otp:"El código no es válido o expiró.",request:"No pudimos registrar tu solicitud. Intentá más tarde."};
 export default async function LoginPage({searchParams}:PageProps<"/login">){
+ const destination=await signedInDestination();
+ if(destination)redirect(destination);
  const sp=await searchParams;
  const access=sp.access==="1"&&sp.error!=="forbidden";
  const sent=access&&sp.sent==="1";
