@@ -32,6 +32,8 @@ function issuerAt(evidence:Identity[],date:string){
 export async function runDecadeReplay(){
  if(!await ready())return {status:"skipped",reason:"Operational priority or paused"};
  if(!await completeDataset(PRICE,352))return {status:"skipped",reason:"Historical prices not yet fully fetched"};
+ const [done]=await sql()<{n:number}[]>`select count(*)::int n from training_runs where status='completed' and protocol in ('ed-price-rank-walkforward-10y-v1','buffy-pit-factor-proxy-10y-v1','cliff-pit-factor-proxy-10y-v1') and data_cutoff=${END}`;
+ if(done.n===3)return {status:"unchanged",reason:"All fixed decade protocols complete"};
  const token=randomUUID(),lock=await sql()`insert into data_cache(key,value,source,expires_at) values('lock:training-lab',${sql().json({token})},'training-lock',now()+interval '10 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
  if(!lock.length)return {status:"skipped",reason:"Training running"};
  const result:Record<string,unknown>={};
@@ -76,6 +78,7 @@ export async function runDecadeReplay(){
   for(const tradeDate of dates.filter((d,i)=>i===0||d.slice(0,7)!==dates[i-1].slice(0,7))){
    const signalDate=spy[spy.findIndex(b=>b.date===tradeDate)-1].date,universe=historicalMembersLong(signalDate),candidates:FactorCandidate[]=[];
    let identity=0,filing=0,priced=0;
+   const recentCalendar=spy.filter(b=>b.date<=signalDate).slice(-64).map(b=>b.date);
    for(const symbol of universe){
     const cik=issuerAt(bySymbol.get(symbol)??[],signalDate);if(!cik)continue;identity++;
     const f=filings.get(cik+"|"+signalDate);if(!f?.latestFiled||!f.latestPeriodEnd||f.latestFiled>=signalDate||f.latestPeriodEnd>=signalDate)continue;
@@ -84,7 +87,7 @@ export async function runDecadeReplay(){
     filing++;
     const close=raw.get(symbol+"|"+signalDate),history=(histories.get(symbol)??[]).filter(b=>b.date<=signalDate).slice(-253);
     if(!close||close<=0||history.length<64||history.at(-1)?.date!==signalDate)continue;
-    const recentCalendar=spy.filter(b=>b.date<=signalDate).slice(-64).map(b=>b.date);if(history.slice(-64).some((b,i)=>b.date!==recentCalendar[i]))continue;
+    if(history.slice(-64).some((b,i)=>b.date!==recentCalendar[i]))continue;
     const features=priceFeatures(symbol,history);if(!features)continue;priced++;
     const marketCap=f.balance.sharesOutstanding?.value?f.balance.sharesOutstanding.value*close:null;
     candidates.push({symbol,issuer:cik,asOf:signalDate,latestFiled:f.latestFiled,sector:"unclassified",price:{...features,r12m1m:features.r3m},fcfYield:ratio(f.derived.freeCashFlowTtm,marketCap),earningsYield:ratio(f.ttm.netIncome?.value,marketCap),operatingMargin:f.derived.operatingMargin,roe:f.derived.roe,debtToEquity:f.derived.debtToEquity,revenueGrowthYoY:f.derived.revenueGrowthYoY});
