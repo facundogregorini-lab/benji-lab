@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 async function load(envVars: Record<string, string | undefined>) {
   vi.resetModules();
+  // Unit tests must be independent of live deployment environment flags.
+  vi.stubEnv("RALLIES_API_KEY", "");
+  vi.stubEnv("RALLIES_RESEARCH_ENABLED", "false");
   for (const [k, v] of Object.entries(envVars)) vi.stubEnv(k, v as string);
   return import("./index");
 }
