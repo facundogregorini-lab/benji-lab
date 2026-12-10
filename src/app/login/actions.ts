@@ -1,35 +1,49 @@
 "use server";
-import { redirect } from "next/navigation";
-import { neonAuth } from "@/lib/auth/server";
-import { adminEmails, flags } from "@/lib/env";
-
-const normalize = (v: FormDataEntryValue | null) => String(v ?? "").trim().toLowerCase();
-
-export async function sendOtp(formData: FormData) {
-  if (!flags.hasNeonAuth()) redirect("/login?error=config");
-  const email = normalize(formData.get("email"));
-  // Do not disclose the allowlist. Only the authorized addresses receive a code.
-  if (adminEmails().includes(email)) {
-    try { await neonAuth().emailOtp.sendVerificationOtp({ email, type: "sign-in" }); } catch { /* generic response */ }
+import {redirect} from "next/navigation";
+import {neonAuth} from "@/lib/auth/server";
+import {adminEmails,flags} from "@/lib/env";
+import {approvedGuest,betaThrottle,betaIp,validEmail} from "@/lib/auth/beta";
+import {sql} from "@/lib/db";
+const normalize=(v:FormDataEntryValue|null)=>String(v??"").trim().toLowerCase();
+export async function sendOtp(fd:FormData){
+ if(!flags.hasNeonAuth()||!flags.hasDatabase())redirect("/login?error=config");
+ const email=normalize(fd.get("email"));
+ if(validEmail(email)){
+  try{
+   const admin=adminEmails().includes(email);
+   if((admin||await approvedGuest(email))&&await betaThrottle("otp-email",email,3,900)&&await betaThrottle("otp-ip",await betaIp(),10,900)){
+    if(admin||await betaThrottle("otp-guest-global","global",30,3600))await neonAuth().emailOtp.sendVerificationOtp({email,type:"sign-in"});
+   }
+  }catch{/* fail closed */}
+ }
+ redirect("/login?sent=1");
+}
+export async function verifyOtp(fd:FormData){
+ if(!flags.hasNeonAuth()||!flags.hasDatabase())redirect("/login?error=config");
+ const email=normalize(fd.get("email")),otp=String(fd.get("otp")??"").trim(),admin=adminEmails().includes(email);
+ if(!validEmail(email)||!/^\d{6}$/.test(otp))redirect("/login?sent=1&error=otp");
+ let success=false;
+ try{
+  if((admin||await approvedGuest(email))&&await betaThrottle("verify-email",email,6,900)&&await betaThrottle("verify-ip",await betaIp(),25,900)){
+   const {data,error}=await neonAuth().signIn.emailOtp({email,otp});
+   success=!error&&Boolean(data);
+   if(success&&!admin)await sql()`update public.app_beta_access set last_login_at=now() where email=${email} and status='approved'`;
   }
-  redirect("/login?sent=1");
+ }catch{/* fail closed */}
+ if(!success)redirect("/login?sent=1&error=otp");
+ redirect(admin?"/dashboard":"/beta");
 }
-
-export async function verifyOtp(formData: FormData) {
-  if (!flags.hasNeonAuth()) redirect("/login?error=config");
-  const email = normalize(formData.get("email"));
-  const otp = String(formData.get("otp") ?? "").trim();
-  if (!adminEmails().includes(email) || !/^\d{6}$/.test(otp)) redirect("/login?sent=1&error=otp");
-  let success = false;
-  try {
-    const { data, error } = await neonAuth().signIn.emailOtp({ email, otp });
-    success = !error && Boolean(data);
-  } catch { /* fail closed */ }
-  if (!success) redirect("/login?sent=1&error=otp");
-  redirect("/dashboard");
+export async function requestBetaAccess(fd:FormData){
+ const email=normalize(fd.get("email"));
+ if(!validEmail(email)||String(fd.get("website")??"")||!flags.hasDatabase())redirect("/login?request=received");
+ try{
+  if(!adminEmails().includes(email)&&await betaThrottle("request-ip",await betaIp(),5,3600)&&await betaThrottle("request-global","global",100,86400)){
+   await sql()`insert into public.app_beta_access(email) values(${email}) on conflict(email) do nothing`;
+  }
+ }catch{/* generic response */}
+ redirect("/login?request=received");
 }
-
-export async function signOut() {
-  if (flags.hasNeonAuth()) await neonAuth().signOut();
-  redirect("/");
+export async function signOut(){
+ if(flags.hasNeonAuth())await neonAuth().signOut();
+ redirect("/");
 }
