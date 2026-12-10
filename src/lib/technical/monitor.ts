@@ -5,7 +5,10 @@ import {z} from "zod";
 import {sql} from "@/lib/db";
 import {env,flags} from "@/lib/env";
 import {getConfig,getCurrentExperiment,aiCostForMonth} from "@/lib/data/repo";
-import {monthOf,nyDate} from "@/lib/calendar/time";
+import {monthOf,nyDate,nyMinutes,parseHHMM,addDays} from "@/lib/calendar/time";
+import {tradingDays} from "@/lib/calendar/market";
+import {syncTechnicalPaper} from "./paper";
+import type {Bar} from "./indicators";
 import {pricingFor} from "@/lib/experiment/analysis";
 import {costUsd,worstCaseCallCost} from "@/lib/agent/pricing";
 import {indicators,technicalSignal,backtest,type Frequency} from "./indicators";
@@ -68,4 +71,34 @@ export async function runJohnBacktest(){
  const result=backtest(bars);
  await sql()`insert into technical_backtests(result) values(${sql().json(result as never)})`;
  return result;
+}
+
+/** Seed the first decision from the last genuine completed daily session, not a simulated past trade. */
+async function bootstrapJohn(now:Date,s:TechnicalSettings){
+ if(s.frequency!=="daily")return null;
+ const [existing]=await sql()`select 1 from public.technical_runs limit 1`;if(existing)return null;
+ const today=nyDate(now);
+ const dates=await tradingDays(addDays(today,-10),addDays(today,-1));
+ const day=dates.at(-1);if(!day)return null;
+ const rows=await sql()< {date:string;open:string;high:string;low:string;close:string;volume:string}[]>`select date::text,open,high,low,close,volume from public.price_bars where symbol='SPY' and adjustment='all' and not is_mock and date<=${day.date} order by date desc limit 400`;
+ if(rows.length<200||rows[0].date!==day.date)return null;
+ const bars:Bar[]=rows.reverse().map(r=>({t:r.date+"T00:00:00Z",o:Number(r.open),h:Number(r.high),l:Number(r.low),c:Number(r.close),v:Number(r.volume)}));
+ const f=indicators(bars),signal=technicalSignal(f,f);
+ const approx=new Date(day.date+"T"+day.close+":00Z");
+ const barEnd=new Date(approx.getTime()+(parseHHMM(day.close)-nyMinutes(approx))*60000).toISOString();
+ const payload={version:"john-v1.0",symbol:"SPY",frequency:"daily",barEnd,feed:"Último cierre real almacenado · ajustado",features:f,structural:f,recent:bars.slice(-40),signal,bootstrap:true};
+ const [row]=await sql()<{id:string}[]>`insert into public.technical_runs(frequency,bar_end,indicators,signal,ai_status) values('daily',${barEnd},${sql().json(payload as never)},${signal},${s.ai_enabled?"pending":"not_requested"}) on conflict(frequency,bar_end) do nothing returning id`;
+ if(row&&s.ai_enabled)await review(row.id,s,payload,signal);
+ return row?{id:row.id,signal,barEnd}:null;
+}
+export async function runTechnicalCycle(now=new Date()){
+ const s=await technicalSettings();
+ const exp=await getCurrentExperiment();
+ if(!exp||exp.status!=="active"||!s.monitoring_enabled)return {skipped:"paused"};
+ const {config}=await getConfig(exp.id);if(config.kill_switch||!config.agent_enabled)return {skipped:"kill switch or agent disabled"};
+ const bootstrap=await bootstrapJohn(now,s);
+ // Reconcile previously recorded decisions before a new signal can change a target.
+ const paper=await syncTechnicalPaper(now);
+ const analysis=await monitorJohn(now);
+ return {bootstrap,paper,analysis};
 }
