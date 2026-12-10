@@ -56,3 +56,8 @@ export async function technicalHistory(frequency:Frequency,now=new Date()){
  if(actualDay!==today&&actualDay!==priorDay)throw Error("Contexto diario desactualizado");
  return {daily,bars,barEnd,feed:"SIP retrasado ≥15 min"};
 }
+
+/** Historical research only; caller validates complete regular sessions and latency. */
+export async function intradayHistory(start:string,cutoff:Date){
+ return fetchBars("15Min",start,cutoff.toISOString());
+}
