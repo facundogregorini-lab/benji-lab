@@ -55,7 +55,8 @@ export async function runUniverseHistory(maxPrice=6,maxSec=10){
    const map=await fetchCompanyTickers();const payload=universe.flatMap(symbol=>{const v=map.get(symbol);return v?[{symbol,cik:v.cik}]:[];});
    await sql()`insert into training_history_chunks(dataset,chunk_key,source,payload,observations) values('sp500_identity_candidates_v1','sec-current','SEC current ticker map; historical identity NOT verified',${sql().json(payload)},${payload.length}) on conflict do nothing`;ids=[{payload}];
   }
-  const mapped=ids[0]?.payload??[];
+  const historical=await sql()<{symbol:string;cik:string}[]>`select distinct e->>'symbol' as symbol,e->>'cik' as cik from training_history_chunks cross join lateral jsonb_array_elements(payload) e where dataset='sp500_identity_sec345_v1'`;
+  const mapped=[...new Map([...(ids[0]?.payload??[]),...historical].map(x=>[x.symbol+"|"+x.cik,x])).values()];
   if(mapped.length)await seed(SEC,[...new Set(mapped.map(x=>x.cik))]);
   const tasks=await sql()<Task[]>`select dataset,chunk_key from training_history_tasks where dataset=${PRICE} and status<>'completed' and attempts<3 order by attempts,chunk_key limit ${maxPrice}`;
   for(const t of tasks){
@@ -70,7 +71,9 @@ export async function runUniverseHistory(maxPrice=6,maxSec=10){
   }
   if(maxSec&&mapped.length&&env().SEC_USER_AGENT&&await ready()){
    const calendar=await tradingDays("2016-12-01",END);
-   const signalDates=calendar.filter((d,i)=>i+1<calendar.length&&d.date.slice(0,7)!==calendar[i+1].date.slice(0,7)).map(d=>d.date);
+   const signalDates=["2016-12-07",...calendar.filter((d,i)=>i+1<calendar.length&&d.date.slice(0,7)!==calendar[i+1].date.slice(0,7)).map(d=>d.date)];
+   // Earlier archived frames omitted the first December 2016 rebalance; preserve originals and fill that missing frame separately.
+   await sql()`insert into training_history_tasks(dataset,chunk_key,status) select 'sp500_sec_first_frame_v1',unnest(${[...new Set(mapped.map(x=>x.cik))]}::text[]),'pending' on conflict do nothing`;
    const tasks=await sql()<Task[]>`select dataset,chunk_key from training_history_tasks where dataset=${SEC} and status<>'completed' and attempts<3 order by attempts,chunk_key limit ${maxSec}`;
    for(const t of tasks){
     if(Date.now()-started>220_000||!await ready())break;
@@ -78,8 +81,16 @@ export async function runUniverseHistory(maxPrice=6,maxSec=10){
      const facts=await fetchCompanyFacts(t.chunk_key);if(String(facts.cik).padStart(10,"0")!==t.chunk_key)throw Error("CIK mismatch");
      // Conservative previous-day cutoff avoids using filings on the signal day itself.
      const frames=signalDates.map(signalDate=>{const f=extractFundamentals(facts,addDays(signalDate,-1));return {signalDate,latestFiled:f.latestFiled,latestPeriodEnd:f.latestPeriodEnd,derived:f.derived,ttm:f.ttm,balance:f.balance};});
-     await save(t,{cik:t.chunk_key,symbols:mapped.filter(x=>x.cik===t.chunk_key).map(x=>x.symbol),frames},frames.length,"SEC EDGAR filed-date reconstruction; current ticker identity candidate");
+     await save(t,{cik:t.chunk_key,symbols:mapped.filter(x=>x.cik===t.chunk_key).map(x=>x.symbol),frames},frames.length,"SEC EDGAR filed-date reconstruction; ticker identity evidence stored separately");
+     await save({dataset:"sp500_sec_first_frame_v1",chunk_key:t.chunk_key},{cik:t.chunk_key,frame:frames[0]},1,"SEC EDGAR filed-date reconstruction, first signal");
     }catch(e){await fail(t,e);}
+   }
+  }
+  if(maxSec&&await ready()&&Date.now()-started<200000){
+   const missing=await sql()<Task[]>`select t.dataset,t.chunk_key from training_history_tasks t join training_history_chunks c on c.dataset=${SEC} and c.chunk_key=t.chunk_key where t.dataset='sp500_sec_first_frame_v1' and t.status<>'completed' and t.attempts<3 order by t.chunk_key limit ${maxSec}`;
+   for(const t of missing){
+    if(Date.now()-started>220000||!await ready())break;
+    try{const facts=await fetchCompanyFacts(t.chunk_key);if(String(facts.cik).padStart(10,"0")!==t.chunk_key)throw Error("CIK mismatch");const f=extractFundamentals(facts,"2016-12-06");await save(t,{cik:t.chunk_key,frame:{signalDate:"2016-12-07",latestFiled:f.latestFiled,latestPeriodEnd:f.latestPeriodEnd,derived:f.derived,ttm:f.ttm,balance:f.balance}},1,"SEC EDGAR filed-date reconstruction, first signal");}catch(e){await fail(t,e);}
    }
   }
   const progress=await sql()`select dataset,status,count(*)::int as chunks from training_history_tasks where dataset in (${PRICE},${SEC}) group by dataset,status order by dataset,status`;
