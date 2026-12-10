@@ -23,7 +23,7 @@ export default async function HomePage(){
  <div><p className="mb-6 inline-flex items-center gap-2 rounded-full border border-border-strong bg-panel/80 px-3 py-1.5 text-xs font-medium tracking-wide text-accent"><span className="h-1.5 w-1.5 rounded-full bg-accent"/>Financial discipline · Frontier AI</p>
  <h1 className="max-w-[650px] text-[clamp(2.8rem,5.1vw,4.9rem)] font-semibold leading-[1.06] tracking-[-0.055em]">Disciplina financiera.<br/><span className="text-accent">Inteligencia de frontera.</span></h1>
  <p className="mt-6 max-w-lg text-lg leading-relaxed text-muted">Benji no promete rentabilidad. Aplica principios sólidos de inversión con modelos de IA de frontera: investigación rigurosa, decisiones fundamentadas, gestión del riesgo y una metodología disciplinada que se mide frente al mercado.</p>
- <div className="mt-8 flex flex-wrap gap-3"><Link href="/login" className={primary}>Acceder a Benji <ArrowRight size={18}/></Link><a href="#evidencia" className={secondary}>Ver la evidencia <ArrowUpRight size={16}/></a></div>
+ <div className="mt-8 flex flex-wrap gap-3"><Link href="/login" className={primary}>Acceder a Benji <ArrowRight size={18}/></Link><a href="#evidencia" className={secondary}>Ver la evidencia <ArrowUpRight size={16}/></a><Link href="/login?request=1" className="inline-flex min-h-12 items-center text-sm font-medium text-accent hover:underline">Solicitar acceso a la beta</Link></div>
  <p className="mt-5 flex items-center gap-2 text-xs text-muted"><ShieldCheck size={16} className="text-pos"/>Sin promesas de rentabilidad · Paper trading · Sin capital real</p>
  </div>
  <div className="relative rounded-[24px] border border-border-strong bg-panel p-5 shadow-2xl shadow-black/30 sm:p-7" id="evidencia">
