@@ -9,7 +9,7 @@ import {extractFundamentals} from "@/lib/integrations/sec/fundamentals";
 import {tradingDays} from "@/lib/calendar/market";
 import {addDays} from "@/lib/calendar/time";
 import membership from "./training-data/sp500-2015-2026.json";
-const PRICE="sp500_daily_10y_v1",SEC="sp500_sec_pit_10y_v1";
+const PRICE="sp500_daily_10y_v2",SEC="sp500_sec_pit_10y_v1";
 const END="2026-12-08";
 const universe=[...new Set(membership.years.flatMap(y=>[...y.base,...y.events.flatMap(e=>e.add)]))].sort();
 type Task={dataset:string;chunk_key:string};
@@ -30,13 +30,14 @@ async function fail(t:Task,e:unknown){await sql()`update training_history_tasks 
 async function prices(symbols:string[],start:string,end:string,adjustment:"all"|"raw"){
  const rows:{symbol:string;date:string;open:number;close:number;volume:number}[]=[];
  const seen=new Set<string>();let token:string|undefined;
+ const rejected:{symbol:string;date:string;reason:string}[]=[];
  for(let i=0;i<50;i++){
-  const data=await alpacaData<{bars:Record<string,Bar[]>|null;next_page_token:string|null}>("/v2/stocks/bars",{symbols:symbols.join(","),timeframe:"1Day",start:start+"T00:00:00Z",end:end+"T23:59:00Z",adjustment,feed:"sip",limit:10000,page_token:token});
+  const data=await alpacaData<{bars:Record<string,Bar[]>|null;next_page_token:string|null}>("/v2/stocks/bars",{symbols:symbols.join(","),timeframe:"1Day",start:start+"T00:00:00Z",end:end+"T23:59:00Z",adjustment,feed:"sip",asof:"-",limit:10000,page_token:token});
   for(const [symbol,bars] of Object.entries(data.bars??{})){
    if(!symbols.includes(symbol))throw Error("Unexpected symbol");
-   for(const b of bars){const date=barDate(b);if(date<start||date>end)continue;if(![b.o,b.h,b.l,b.c,b.v].every(Number.isFinite)||b.l<=0||b.h<Math.max(b.o,b.c,b.l)||b.l>Math.min(b.o,b.c)||b.v<0)throw Error("Invalid bar");rows.push({symbol,date,open:b.o,close:b.c,volume:b.v});}
+   for(const b of bars){const date=barDate(b);if(date<start||date>end)continue;if(![b.o,b.h,b.l,b.c,b.v].every(Number.isFinite)||b.l<=0||b.h<Math.max(b.o,b.c,b.l)||b.l>Math.min(b.o,b.c)||b.v<0){rejected.push({symbol,date,reason:"Invalid OHLCV"});continue;}rows.push({symbol,date,open:b.o,close:b.c,volume:b.v});}
   }
-  if(!data.next_page_token){const unique=new Map(rows.map(b=>[b.symbol+"|"+b.date,b]));return [...unique.values()];}
+  if(!data.next_page_token){const unique=new Map(rows.map(b=>[b.symbol+"|"+b.date,b]));return {rows:[...unique.values()],rejected};}
   if(seen.has(data.next_page_token))throw Error("Repeated provider page token");seen.add(data.next_page_token);token=data.next_page_token;
  }
  throw Error("Pagination bound exceeded");
@@ -63,10 +64,10 @@ export async function runUniverseHistory(maxPrice=6,maxSec=10){
    if(Date.now()-started>150_000||!await ready())break;
    try{
     const [year,index]=t.chunk_key.split(":");const symbols=universe.slice(Number(index)*25,Number(index)*25+25),start=year+"-01-01",end=year==="2026"?END:year+"-12-31";
-    const adjusted=await prices(symbols,start,end,"all"),raw=await prices(symbols,start,end,"raw");
+    const a=await prices(symbols,start,end,"all"),b=await prices(symbols,start,end,"raw");const adjusted=a.rows,raw=b.rows;
     const coverage=symbols.map(symbol=>({symbol,adjusted:adjusted.filter(b=>b.symbol===symbol).length,raw:raw.filter(b=>b.symbol===symbol).length}));
     // A completed fetch is not proof of complete data; missing symbols are explicit.
-    await save(t,{symbols,start,end,adjusted,raw,coverage},adjusted.length+raw.length,"Alpaca SIP raw and adjusted");
+    await save(t,{symbols,start,end,adjusted,raw,coverage,asof:"-",rejected:{adjusted:a.rejected,raw:b.rejected}},adjusted.length+raw.length,"Alpaca SIP raw and adjusted; literal historical ticker, asof=-");
    }catch(e){await fail(t,e);}
   }
   if(maxSec&&mapped.length&&env().SEC_USER_AGENT&&await ready()){
