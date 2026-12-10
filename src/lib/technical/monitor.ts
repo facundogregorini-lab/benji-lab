@@ -9,7 +9,7 @@ import {monthOf,nyDate} from "@/lib/calendar/time";
 import {pricingFor} from "@/lib/experiment/analysis";
 import {costUsd,worstCaseCallCost} from "@/lib/agent/pricing";
 import {indicators,technicalSignal,backtest,type Frequency} from "./indicators";
-import {technicalHistory,dailyHistory} from "./data";
+import {technicalHistory,dailyHistory,technicalWindow} from "./data";
 export type TechnicalSettings={frequency:Frequency;monitoring_enabled:boolean;ai_enabled:boolean;monthly_limit_usd:string|number;max_run_usd:string|number};
 export async function technicalSettings(){const [s]=await sql()<TechnicalSettings[]>`select frequency,monitoring_enabled,ai_enabled,monthly_limit_usd,max_run_usd from public.technical_settings where singleton=true`;if(!s)throw Error("Configuración John no disponible");return s;}
 const outputSchema=z.object({action:z.enum(["buy","sell","hold"]),conviction:z.number().min(0).max(1),rationale:z.string().min(1).max(3000),invalidation:z.string().min(1).max(1000)});
@@ -50,12 +50,14 @@ export async function monitorJohn(now=new Date()){
  if(!s.monitoring_enabled)return {skipped:"John pausado"};
  const exp=await getCurrentExperiment();if(!exp||exp.status!=="active")return {skipped:"Experimento no activo"};
  const {config}=await getConfig(exp.id);if(config.kill_switch)return {skipped:"kill switch"};
+ const window=await technicalWindow(s.frequency,now);if(!window)return {skipped:"Fuera de ventana de velas completas"};
+ const exists=await sql()`select 1 from technical_runs where frequency=${s.frequency} and bar_end=${window.barEnd}`;if(exists.length)return {skipped:"Vela ya registrada"};
  const history=await technicalHistory(s.frequency,now);if(!history)return {skipped:"Sin vela completa nueva en sesión"};
  const features=indicators(history.bars),structural=indicators(history.daily);
  const signal=technicalSignal(features,structural);
  const payload={version:"john-v1.0",symbol:"SPY",frequency:s.frequency,barEnd:history.barEnd,feed:history.feed,features,structural,recent:history.bars.slice(-40),signal};
  const prior=await sql()<{signal:string}[]>`select signal from technical_runs where frequency=${s.frequency} and bar_end<${history.barEnd} order by bar_end desc limit 1`;
- const event=signal!=="hold"&&signal!==prior[0]?.signal;
+ const event=window.isFinal||(signal!=="hold"&&signal!==prior[0]?.signal);
  const [row]=await sql()<{id:string}[]>`insert into technical_runs(frequency,bar_end,indicators,signal,ai_status) values(${s.frequency},${history.barEnd},${sql().json(payload as never)},${signal},${s.ai_enabled&&event?"pending":"not_requested"}) on conflict(frequency,bar_end) do nothing returning id`;
  if(!row)return {skipped:"Vela ya registrada"};
  if(s.ai_enabled&&event)await review(row.id,s,payload,signal);
