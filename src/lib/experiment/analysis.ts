@@ -17,7 +17,8 @@ import { sourcesInUse, priceSource } from "@/lib/intelligence/sources";
 import { replayLedger } from "@/lib/portfolio/ledger";
 import type { ExperimentConfig } from "./config";
 import { resolveRisk } from "./risk-policy";
-import { configForAgent,profileFor,eligibleAgents } from "./agent-routing";
+import {hybridEvidence,HYBRID_POLICY} from "./hybrid-evidence";
+import { configForAgent,profileFor,eligibleAgents,isInternalAgent } from "./agent-routing";
 import { withParticipantAccount } from "./agent-accounts";
 import { calendarAround } from "@/lib/calendar/market";
 import { isRebalanceDay } from "@/lib/calendar/schedule";
@@ -30,6 +31,7 @@ export interface AnalysisOptions {
   forceDryRun?: boolean;
   actor?: string;
   deadline?: number;
+  internalOnly?:boolean;
 }
 
 export function pricingFor(model: string): Pricing {
@@ -110,7 +112,7 @@ async function runAnalysisLocked(opts: AnalysisOptions): Promise<Record<string,u
   if (!exp) throw new Error("No hay experimento creado");
   const {config}=await getConfig(exp.id);
   const all=await getParticipants(exp.id);
-  const ais=eligibleAgents(all,config,opts.tradingDate);
+  const ais=eligibleAgents(all,config,opts.tradingDate).filter(p=>opts.internalOnly?isInternalAgent(p,config):!isInternalAgent(p,config));
   if(exp.status==="draft"&&opts.forceDryRun)ais.push(...all.filter(p=>p.slug==="ai-main"&&!ais.some(a=>a.id===p.id)));
   const days=opts.runType==="manual"?[]:await calendarAround(opts.tradingDate);
   if (!ais.length) throw new Error("No hay participantes IA");
@@ -122,7 +124,7 @@ async function runAnalysisLocked(opts: AnalysisOptions): Promise<Record<string,u
       const rebalance=opts.runType==="manual"?opts.isScheduledRebalance:isRebalanceDay(days,opts.tradingDate,c.rebalance_frequency,ai.start_date);
       if(opts.runType!=="manual"&&!rebalance&&c.analysis_frequency==="weekly_only"){results[ai.slug]={skipped:"Análisis sólo en rebalanceo"};continue;}
       const localOpts={...opts,runType:opts.runType==="manual"?"manual" as const:rebalance?"weekly" as const:"daily" as const,isScheduledRebalance:rebalance};
-      results[ai.slug] = flags.mocksAllowed()&&!flags.hasAlpaca()&&ai.slug==="ai-main" ? await runAnalysisFor(ai,localOpts) : await withParticipantAccount(ai,config,()=>runAnalysisFor(ai,localOpts));
+      results[ai.slug] = isInternalAgent(ai,config) ? await runAnalysisFor(ai,localOpts) : flags.mocksAllowed()&&!flags.hasAlpaca()&&ai.slug==="ai-main" ? await runAnalysisFor(ai,localOpts) : await withParticipantAccount(ai,config,()=>runAnalysisFor(ai,localOpts));
     } catch (e) {
       results[ai.slug] = { error: (e as Error).message };
     }
@@ -168,6 +170,8 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
     max_run_cost_usd: config.budget.max_run_cost_usd,
     is_scheduled_rebalance: opts.isScheduledRebalance,
     mock_agent: useMockAgent,
+    methodology:profile?.methodology??"fundamental",
+    execution_backend:profile?.execution_backend??"alpaca_paper",
     mandate:profile?.mandate??null,
     risk_profile:profile?.risk_profile??null,
     strategy_id:profile?.id??"ai-main",
@@ -224,7 +228,11 @@ async function analyze(
   const history = await decisionHistory(ai.id, opts.cutoffDate, { limit: 20 });
   const { book: _book, valued: _valued, ...portfolioPublic } = portfolio as typeof portfolio & { book: unknown; valued: unknown };
 
+  const hybrid=profileFor(ai,config)?.methodology==="hybrid";
+  const internal=isInternalAgent(ai,config);
+  const technical=hybrid?await hybridEvidence([...new Set([...candidates.map(r=>r.symbol),...holdings,"SPY"])],opts.cutoffDate):null;
   const snapshot = {
+    ...(hybrid?{methodology:"hybrid-fundamental-led-v1",technical_evidence:technical}:{}),
     data_cutoff: { prices_through: opts.cutoffDate, news_until: new Date().toISOString(), fundamentals_filed_through: opts.cutoffDate },
     trading_date: opts.tradingDate,
     run_type: opts.runType,
@@ -270,7 +278,7 @@ async function analyze(
     if (!check.ok) throw new Error(`Modelo '${config.model}' no disponible en la cuenta de OpenAI: ${check.error}`);
     const r = await runInvestmentAgent({
       model: config.model,
-      instructions: systemPrompt({ runType: opts.runType, isScheduledRebalance: opts.isScheduledRebalance, limits, riskModes:{position:config.risk.position_limit_mode,sector:config.risk.sector_limit_mode,count:config.risk.count_limit_mode}, mandate:profileFor(ai,config)?.risk_profile ? ({"conservative":"Perfil conservador: priorizá preservación de capital, diversificación y menor volatilidad.","moderate":"Perfil moderado: equilibrá crecimiento, diversificación y riesgo de pérdida.","aggressive":"Perfil arriesgado: aceptá mayor volatilidad buscando crecimiento, sin incumplir límites de riesgo."}[profileFor(ai,config)!.risk_profile!] + "\n" + profileFor(ai,config)!.mandate) : profileFor(ai,config)?.mandate }),
+      instructions: (hybrid?HYBRID_POLICY+"\n\n":"")+systemPrompt({ runType: opts.runType, isScheduledRebalance: opts.isScheduledRebalance, limits, riskModes:{position:config.risk.position_limit_mode,sector:config.risk.sector_limit_mode,count:config.risk.count_limit_mode}, mandate:profileFor(ai,config)?.risk_profile ? ({"conservative":"Perfil conservador: priorizá preservación de capital, diversificación y menor volatilidad.","moderate":"Perfil moderado: equilibrá crecimiento, diversificación y riesgo de pérdida.","aggressive":"Perfil arriesgado: aceptá mayor volatilidad buscando crecimiento, sin incumplir límites de riesgo."}[profileFor(ai,config)!.risk_profile!] + "\n" + profileFor(ai,config)!.mandate) : profileFor(ai,config)?.mandate }),
       input: `Datos disponibles (JSON). Fecha de corte: ${opts.cutoffDate}.\n${inputJson}`,
       reasoningEffort: f.agentConfig.reasoning_effort as never,
       maxToolCalls: f.agentConfig.max_tool_calls,
@@ -314,6 +322,7 @@ async function analyze(
     return { runId, ok: false, stopReason, validationErrors };
   }
 
+  if(hybrid&&analysis.decisions.some(d=>d.action==="buy"&&!technical?.[d.symbol.toUpperCase()])){await runUpdate("failed","Compra híbrida sin evidencia técnica al corte");return {runId,ok:false,stopReason:"missing_technical_evidence"};}
   let effectiveRisk:ReturnType<typeof resolveRisk>;
   try { effectiveRisk=resolveRisk(config.risk,analysis.risk_policy,universe.members.length); }
   catch(e) { validationErrors=[(e as Error).message]; analysis=null; await runUpdate("failed","Política de riesgo inválida"); return {runId,ok:false,validationErrors}; }
@@ -349,7 +358,7 @@ async function analyze(
     const p = prices.get(s);
     if (p) priceMap.set(s, p.close);
   }
-  const useBroker = !f.isMock && getBroker().isConfigured();
+  const useBroker = !internal && !f.isMock && getBroker().isConfigured();
   const fractionable = await fractionableMap(proposalSymbols, useBroker);
   const month = await aiCostForMonth(monthOf(nyDate()));
   const killSwitch = config.kill_switch || flags.hardKillSwitch();
@@ -389,7 +398,7 @@ async function analyze(
       const byQty = o.side === "sell" || !(fractionable.get(o.symbol) ?? false);
       await sql()`insert into orders (experiment_id, participant_id, decision_id, risk_evaluation_id, client_order_id, broker, symbol, side,
           notional, qty, reference_price, status, is_mock)
-        values (${experimentId}, ${ai.id}, ${o.decisionId}, ${re.id}, ${clientOrderId(o.decisionId, o.side)}, ${f.dryRun ? "dry_run" : getBroker().id},
+        values (${experimentId}, ${ai.id}, ${o.decisionId}, ${re.id}, ${clientOrderId(o.decisionId, o.side)}, ${f.dryRun ? "dry_run" : internal?"internal_paper":getBroker().id},
           ${o.symbol}, ${o.side}, ${byQty ? null : o.notional}, ${byQty ? o.qty : null}, ${o.price}, ${f.dryRun ? "dry_run" : "pending"}, ${f.isMock})
         on conflict (client_order_id) do nothing`;
       ordersCreated++;
