@@ -23,24 +23,28 @@ export async function captureResearchEvidence(now=new Date()){
  const funds=await sql()< {id:string;slug:string;display_name:string;nav:number;market:number;snapshot:unknown;benchmark:unknown}[]>`select p.id,p.slug,p.display_name,s.total_value::float8 nav,b.total_value::float8 market,to_jsonb(s) snapshot,to_jsonb(b) benchmark from participants p join portfolio_snapshots s on s.participant_id=p.id and s.date=${d} and s.prices_as_of=s.date and not s.is_mock join participants c on c.experiment_id=p.experiment_id and c.slug='control-spy' join portfolio_snapshots b on b.participant_id=c.id and b.date=s.date and b.prices_as_of=b.date and not b.is_mock where p.experiment_id=${experiment} and p.active and p.kind='ai_agent' and (p.slug='ai-main' or lower(p.display_name)='cliff')`;
  for(const f of funds){
   const kind:Kind=f.slug==="ai-main"?"fundamental":"hybrid";
-  const runs=await sql()`select id,trading_date::text,run_type,status,model_requested,model_resolved,prompt_version,settings_version,input_hash,input_snapshot,tool_calls,output,output_valid,agent_config,finished_at from agent_runs where participant_id=${f.id} and trading_date=${d} and not is_mock and not dry_run order by started_at,id`;
+  const exists=await sql()`select 1 from research_evidence where kind=${kind} and session_date=${d} and source_key=${f.id}`;
+  if(exists.length)continue;
+  const runs=await sql()`select id,status from agent_runs where participant_id=${f.id} and trading_date=${d} and not is_mock and not dry_run order by started_at,id`;
   const [last]=await sql()<{settings_version:number;prompt_version:string;model_resolved:string|null}[]>`select settings_version,prompt_version,model_resolved from agent_runs where participant_id=${f.id} and trading_date<=${d} and not is_mock and not dry_run and status='succeeded' and output_valid order by trading_date desc,started_at desc limit 1`;
-  const decisions=await sql()`select id,run_id,symbol,action,current_weight,target_weight,reference_price,reference_price_as_of,thesis,risks,sources,invalidation_conditions from decisions where participant_id=${f.id} and trading_date=${d} and not is_mock and not dry_run order by created_at,id`;
+
   const [cfg]=await sql()<{version:number}[]>`select version from settings_versions where experiment_id=${experiment} and created_at<=((${d}::date+1)::timestamp at time zone 'America/New_York') order by version desc limit 1`;
   const version=hash({settings:cfg?.version??null,prompt:last?.prompt_version??null,model:last?.model_resolved??null});
   const valid=!!last&&!!cfg&&last.settings_version===cfg.version&&!runs.some(r=>r.status==="failed"||r.status==="running");
   if(!Number.isFinite(f.nav)||!Number.isFinite(f.market)||f.nav<=0||f.market<=0)continue;
-  const rows=await sql()`insert into research_evidence(kind,session_date,source_key,version_key,nav,market_nav,evidence) values(${kind},${d},${f.id},${version},${f.nav},${f.market},${sql().json({snapshot:f.snapshot,benchmark:f.benchmark,runs,decisions,valid,version:cfg?.version??null,reason:valid?null:"Missing valid run/configuration match or failed analysis"} as never)}) on conflict do nothing returning kind`;captured+=rows.length;
+  const rows=await sql()`insert into research_evidence(kind,session_date,source_key,version_key,nav,market_nav,evidence) values(${kind},${d},${f.id},${version},${f.nav},${f.market},${sql().json({snapshot:f.snapshot,benchmark:f.benchmark,valid,version:cfg?.version??null,reason:valid?null:"Missing valid run/configuration match or failed analysis"} as never)}::jsonb || jsonb_build_object('runs',coalesce((select jsonb_agg(to_jsonb(r) order by r.started_at,r.id) from (select id,trading_date::text,run_type,status,model_requested,model_resolved,prompt_version,settings_version,input_hash,input_snapshot,tool_calls,output,output_valid,agent_config,finished_at,started_at from agent_runs where participant_id=${f.id} and trading_date=${d} and not is_mock and not dry_run) r),'[]'::jsonb),'decisions',coalesce((select jsonb_agg(to_jsonb(v) order by v.created_at,v.id) from (select id,run_id,symbol,action,current_weight,target_weight,reference_price,reference_price_as_of,thesis,risks,sources,invalidation_conditions,created_at from decisions where participant_id=${f.id} and trading_date=${d} and not is_mock and not dry_run) v),'[]'::jsonb))) on conflict do nothing returning kind`;captured+=rows.length;
  }
  const tech=await sql()<{id:string;frequency:string;model:string|null;policy:unknown;nav:number;market:number;mark:string}[]>`select a.id,a.frequency,a.model,jsonb_build_object('mandate',a.mandate,'risk_profile',a.risk_profile,'max_exposure',a.max_exposure,'model',a.model,'reasoning_effort',a.reasoning_effort,'ai_enabled',a.ai_enabled) policy,m.value::float8 nav,b.value::float8 market,m.bar_end::text mark from technical_agents a join technical_paper_marks m on m.strategy=a.id and (m.bar_end at time zone 'America/New_York')::date=${d} and to_char(m.bar_end at time zone 'America/New_York','HH24:MI')=${date.close} join technical_paper_marks b on b.strategy='spy' and b.bar_end=m.bar_end where a.monitoring_enabled and a.id in ('john','aurora')`;
  for(const t of tech){
   const kind:Kind=t.id==="john"?"john_daily":"john_hourly";
-  const runs=await sql()`select id,bar_end::text,model,ai_status,signal,indicators,ai_decision,cost_usd from technical_runs where agent_id=${t.id} and (bar_end at time zone 'America/New_York')::date=${d} order by bar_end,id`;
+  const exists=await sql()`select 1 from research_evidence where kind=${kind} and session_date=${d} and source_key=${experiment+":"+t.id}`;
+  if(exists.length)continue;
+  const runs=await sql()`select id,model,ai_status,indicators ? 'policy' as has_policy from technical_runs where agent_id=${t.id} and (bar_end at time zone 'America/New_York')::date=${d} order by bar_end,id`;
   const models=[...new Set(runs.map(r=>r.model).filter(Boolean))].sort();
   const version=hash({policy:t.policy,models});
-  const valid=runs.length>0&&runs.every(r=>r.ai_status==="completed"&&r.indicators?.policy!=null)&&models.length===1;
+  const valid=runs.length>0&&runs.every(r=>r.ai_status==="completed"&&r.has_policy===true)&&models.length===1;
   if(!Number.isFinite(t.nav)||!Number.isFinite(t.market)||t.nav<=0||t.market<=0)continue;
-  const rows=await sql()`insert into research_evidence(kind,session_date,source_key,version_key,nav,market_nav,evidence) values(${kind},${d},${experiment+":"+t.id},${version},${t.nav},${t.market},${sql().json({mark:t.mark,policy:t.policy,runs,valid,reason:valid?null:"Missing valid technical evidence"} as never)}) on conflict do nothing returning kind`;captured+=rows.length;
+  const rows=await sql()`insert into research_evidence(kind,session_date,source_key,version_key,nav,market_nav,evidence) values(${kind},${d},${experiment+":"+t.id},${version},${t.nav},${t.market},${sql().json({mark:t.mark,policy:t.policy,valid,reason:valid?null:"Missing valid technical evidence"} as never)}::jsonb || jsonb_build_object('runs',coalesce((select jsonb_agg(to_jsonb(r) order by r.bar_end,r.id) from (select id,bar_end::text,model,ai_status,signal,indicators,ai_decision,cost_usd from technical_runs where agent_id=${t.id} and (bar_end at time zone 'America/New_York')::date=${d}) r),'[]'::jsonb))) on conflict do nothing returning kind`;captured+=rows.length;
  }
  return {date:d,captured};
 }
@@ -65,7 +69,7 @@ export async function advanceResearch(now=new Date()){
  for(const h of hs){
   try{
    if(h.status==="registered"){
-    const [base]=await sql()<{id:string;result:{points:Record<string,unknown>[];sessions:number}}[]>`select id,result from training_runs where protocol=${protocolByKind[h.kind]} and status='completed' order by data_cutoff desc limit 1`;
+    const [base]=await sql()<{id:string;result:{points:Record<string,unknown>[];sessions:number}}[]>`select id,jsonb_build_object('points',result->'points','sessions',result->'sessions') result from training_runs where protocol=${protocolByKind[h.kind]} and status='completed' order by data_cutoff desc limit 1`;
     if(!base)continue;
     const pts:Point[]=base.result.points.map(p=>({date:String(p.date),champion:Number(p.strategy??p.technical),market:Number(p.spy)}));
     if(pts.length!==base.result.sessions||pts.length<2400)throw Error("Incomplete historical baseline");
@@ -73,7 +77,7 @@ export async function advanceResearch(now=new Date()){
     await sql()`update research_hypotheses set status='historical',historical=${sql().json({...compact(result),baselineRunId:base.id,fidelity:"proxy only",confidence:"exploratory, previously observed data"} as never)},updated_at=now(),reason='Esperando 20 sesiones paper completas de la misma versión' where id=${h.id} and status='registered'`;
     h.status="historical";
    }
-   const rows=await sql()<Evidence[]>`select kind,session_date::text,source_key,version_key,nav::float8,market_nav::float8,evidence from research_evidence where kind=${h.kind} and session_date<=(${nyDate(now)}::date) order by session_date,source_key`;
+   const rows=await sql()<Evidence[]>`select kind,session_date::text,source_key,version_key,nav::float8,market_nav::float8,jsonb_build_object('valid',evidence->'valid') evidence from research_evidence where kind=${h.kind} and session_date<=(${nyDate(now)}::date) order by session_date,source_key`;
    if(h.status==="historical"){
     const last=rows.at(-1);if(!last)continue;
     const same=rows.filter(r=>r.source_key===last.source_key&&r.version_key===last.version_key);
