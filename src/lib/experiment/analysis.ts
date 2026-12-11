@@ -166,11 +166,11 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   // Presupuesto mensual estricto.
   const spent = await aiCostForMonth(monthOf(nyDate()));
   let remaining = Math.min(config.budget.monthly_limit_usd - spent,profile ? profile.monthly_limit_usd-await aiCostForMonth(monthOf(nyDate()),ai.id):Infinity);
-  const [existing]=await sql()<{id:string;status:string;settings_version:number;prompt_version:string;agent_config:Record<string,unknown>}[]>`
-    select id,status,settings_version,prompt_version,agent_config from agent_runs where participant_id=${ai.id} and trading_date=${opts.tradingDate} and run_type=${opts.runType} and dry_run=${dryRun} and agent_config->>'workflow_version'='2' and (status='running' or (${opts.runType!=="manual"} and status='failed')) order by started_at desc limit 1`;
+  const [existing]=await sql()<{id:string;status:string;dry_run:boolean;settings_version:number;prompt_version:string;agent_config:Record<string,unknown>}[]>`
+    select id,status,dry_run,settings_version,prompt_version,agent_config from agent_runs where participant_id=${ai.id} and trading_date=${opts.tradingDate} and run_type=${opts.runType} and agent_config->>'workflow_version'='2' and (status='running' or (${opts.runType!=="manual"} and status='failed' and dry_run=${dryRun})) order by started_at desc limit 1`;
   if(existing?.status==="failed")return {runId:existing.id,ok:false,stopReason:"terminal_workflow_failure_no_automatic_resubmit"};
   if(existing){
-    if(existing.settings_version!==settingsVersion||existing.prompt_version!==PROMPT_VERSION)return {runId:existing.id,pending:true,stopReason:"workflow_configuration_changed_review_required"};
+    if(existing.dry_run!==dryRun||existing.settings_version!==settingsVersion||existing.prompt_version!==PROMPT_VERSION)return {runId:existing.id,pending:true,stopReason:"workflow_configuration_changed_review_required"};
     remaining=Number(existing.agent_config.budget_at_start);
     if(!Number.isFinite(remaining)||remaining<=0)throw Error("Invalid persisted workflow budget");
   }
@@ -219,7 +219,7 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
     return await analyze(runId, exp.id, ai, config, settingsVersion, opts, { dryRun, isMock, useMockAgent, remaining, agentConfig, resumed:!!existing });
   } catch (e) {
     await logError("analysis", e, { runId });
-    await sql()`update agent_runs set status = 'failed', error = ${(e as Error).message.slice(0, 4000)}, finished_at = now() where id = ${runId}`;
+    await sql()`update agent_runs set status = 'failed', error = ${(e as Error).message.slice(0, 4000)}, finished_at = now() where id = ${runId} and status='running'`;
     throw e;
   }
 }
@@ -394,31 +394,8 @@ async function analyze(
   let effectiveRisk:ReturnType<typeof resolveRisk>;
   try { effectiveRisk=resolveRisk(config.risk,analysis.risk_policy,universe.members.length); }
   catch(e) { validationErrors=[(e as Error).message]; analysis=null; await runUpdate("failed","Política de riesgo inválida"); return {runId,ok:false,validationErrors}; }
-  await sql()`update agent_runs set agent_config=agent_config || ${sql().json({effective_risk:effectiveRisk} as never)}::jsonb where id=${runId}`;
-
-  // Decisiones (inmutables) + revisiones de tesis.
-  const decisionIds = new Map<string, string>();
-  for (const d of analysis.decisions) {
-    const symbol = d.symbol.toUpperCase();
-    const px = prices.get(symbol);
-    const cur = portfolio.positions.find((p) => p.symbol === symbol)?.weight ?? 0;
-    const [row] = await sql()<{ id: string }[]>`
-      insert into decisions (run_id, participant_id, trading_date, symbol, action, target_weight, current_weight, reference_price, reference_price_as_of,
-        thesis, intrinsic_value_low, intrinsic_value_high, valuation_method, uncertainty, conviction, risks, horizon, invalidation_conditions,
-        sources, extraordinary, extraordinary_reason, is_mock, dry_run)
-      values (${runId}, ${ai.id}, ${opts.tradingDate}, ${symbol}, ${d.action}, ${d.target_weight}, ${cur}, ${px?.close ?? null}, ${px ? `${px.date}T21:00:00Z` : null},
-        ${d.thesis}, ${d.intrinsic_value_low}, ${d.intrinsic_value_high}, ${d.valuation_method}, ${d.uncertainty}, ${d.conviction},
-        ${sql().json({ risks: d.risks, opportunity_cost: d.opportunity_cost } as never)}, ${d.horizon}, ${sql().json(d.invalidation_conditions)},
-        ${sql().json(d.sources)}, ${d.extraordinary}, ${d.extraordinary_reason}, ${f.isMock}, ${f.dryRun})
-      returning id`;
-    decisionIds.set(symbol, row.id);
-  }
-  for (const t of analysis.thesis_reviews) {
-    await sql()`insert into thesis_reviews (run_id, participant_id, decision_id, symbol, verdict, explanation, factors, lesson)
-      values (${runId}, ${ai.id}, ${t.decision_reference && /^[0-9a-f-]{36}$/.test(t.decision_reference) ? t.decision_reference : null},
-        ${t.symbol.toUpperCase()}, ${t.verdict}, ${t.explanation}, ${sql().json(t.factors)}, ${t.lesson})`.catch(async (e) => logError("thesis_review", e, { runId }));
-  }
-
+  const acceptedAnalysis=analysis;
+  const decisionIds = new Map(acceptedAnalysis.decisions.map(d=>[d.symbol.toUpperCase(),randomUUID()]));
   // Motor de riesgo determinístico.
   const proposalSymbols = analysis.decisions.map((d) => d.symbol.toUpperCase());
   const priceMap = new Map<string, number>();
@@ -454,17 +431,44 @@ async function analyze(
   });
 
   let ordersCreated = 0;
+  // All decisions, risk evaluations, pending paper orders and terminal status commit together.
+  await sql().begin(async tx=>{
+    const [locked]=await tx<{status:string}[]>`select status from agent_runs where id=${runId} for update`;
+    if(locked?.status!=="running")throw Error("Workflow already finalized");
+    const [latest]=await tx<{version:number}[]>`select version from settings_versions where experiment_id=${experimentId} order by version desc limit 1`;
+    if(latest?.version!==settingsVersion)throw Error("Settings changed before finalization");
+    await tx`update agent_runs set agent_config=agent_config || ${tx.json({effective_risk:effectiveRisk,workflow_pending:false} as never)}::jsonb where id=${runId}`;
+  for (const d of acceptedAnalysis.decisions) {
+    const symbol = d.symbol.toUpperCase();
+    const px = prices.get(symbol);
+    const cur = portfolio.positions.find((p) => p.symbol === symbol)?.weight ?? 0;
+    await tx`
+      insert into decisions (id, run_id, participant_id, trading_date, symbol, action, target_weight, current_weight, reference_price, reference_price_as_of,
+        thesis, intrinsic_value_low, intrinsic_value_high, valuation_method, uncertainty, conviction, risks, horizon, invalidation_conditions,
+        sources, extraordinary, extraordinary_reason, is_mock, dry_run)
+      values (${decisionIds.get(symbol)!}, ${runId}, ${ai.id}, ${opts.tradingDate}, ${symbol}, ${d.action}, ${d.target_weight}, ${cur}, ${px?.close ?? null}, ${px ? `${px.date}T21:00:00Z` : null},
+        ${d.thesis}, ${d.intrinsic_value_low}, ${d.intrinsic_value_high}, ${d.valuation_method}, ${d.uncertainty}, ${d.conviction},
+        ${tx.json({ risks: d.risks, opportunity_cost: d.opportunity_cost } as never)}, ${d.horizon}, ${tx.json(d.invalidation_conditions)},
+        ${tx.json(d.sources)}, ${d.extraordinary}, ${d.extraordinary_reason}, ${f.isMock}, ${f.dryRun})
+      `;
+  }
+  for (const t of acceptedAnalysis.thesis_reviews) {
+    await tx`insert into thesis_reviews (run_id, participant_id, decision_id, symbol, verdict, explanation, factors, lesson)
+      values (${runId}, ${ai.id}, (select id from decisions where id::text=${t.decision_reference??''} and participant_id=${ai.id} limit 1),
+        ${t.symbol.toUpperCase()}, ${t.verdict}, ${t.explanation}, ${tx.json(t.factors)}, ${t.lesson})`;
+  }
+
   for (const ev of risk.evaluations) {
-    const [re] = await sql()<{ id: string }[]>`
+    const [re] = await tx<{ id: string }[]>`
       insert into risk_evaluations (decision_id, run_id, settings_version, approved, side, proposed_notional, approved_notional, approved_qty, reasons, checks)
       values (${ev.decisionId}, ${runId}, ${settingsVersion}, ${ev.approved}, ${ev.side}, ${Math.round(ev.proposedNotional * 100) / 100},
-        ${ev.order?.notional ?? null}, ${ev.order?.qty ?? null}, ${sql().json(ev.reasons as never)}, ${sql().json(ev.checks as never)})
+        ${ev.order?.notional ?? null}, ${ev.order?.qty ?? null}, ${tx.json(ev.reasons as never)}, ${tx.json(ev.checks as never)})
       returning id`;
     if (ev.order && !f.dryRun) {
       const o = ev.order;
       // Compras fraccionables: por monto (notional). Ventas y no fraccionables: por cantidad.
       const byQty = o.side === "sell" || !(fractionable.get(o.symbol) ?? false);
-      await sql()`insert into orders (experiment_id, participant_id, decision_id, risk_evaluation_id, client_order_id, broker, symbol, side,
+      await tx`insert into orders (experiment_id, participant_id, decision_id, risk_evaluation_id, client_order_id, broker, symbol, side,
           notional, qty, reference_price, status, is_mock)
         values (${experimentId}, ${ai.id}, ${o.decisionId}, ${re.id}, ${clientOrderId(o.decisionId, o.side)}, ${f.dryRun ? "dry_run" : internal?"internal_paper":getBroker().id},
           ${o.symbol}, ${o.side}, ${byQty ? null : o.notional}, ${byQty ? o.qty : null}, ${o.price}, ${f.dryRun ? "dry_run" : "pending"}, ${f.isMock})
@@ -473,7 +477,11 @@ async function analyze(
     }
   }
 
-  await runUpdate("succeeded", null);
+    await tx`update agent_runs set status='succeeded',model_resolved=${modelResolved},output=${tx.json((rawOutput??null) as never)},output_valid=true,
+      validation_errors=${tx.json((validationErrors??null) as never)},tool_calls=${tx.json(toolCalls as never)},response_ids=${responseIds},
+      input_tokens=${usage?.input_tokens??0},cached_tokens=${usage?.cached_tokens??0},cache_write_tokens=${usage?.cache_write_tokens??0},
+      output_tokens=${usage?.output_tokens??0},reasoning_tokens=${usage?.reasoning_tokens??0},cost_usd=${cost},error=null,finished_at=now() where id=${runId}`;
+  });
   return {
     runId,
     ok: true,
