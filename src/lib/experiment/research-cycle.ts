@@ -39,7 +39,7 @@ export async function captureResearchEvidence(now=new Date()){
   const kind:Kind=t.id==="john"?"john_daily":"john_hourly";
   const exists=await sql()`select 1 from research_evidence where kind=${kind} and session_date=${d} and source_key=${experiment+":"+t.id}`;
   if(exists.length)continue;
-  const runs=await sql()`select id,model,ai_status,indicators ? 'policy' as has_policy from technical_runs where agent_id=${t.id} and (bar_end at time zone 'America/New_York')::date=${d} order by bar_end,id`;
+  const runs=await sql()`select id,model,ai_status,coalesce(jsonb_typeof(indicators->'policy')<>'null',false) as has_policy from technical_runs where agent_id=${t.id} and (bar_end at time zone 'America/New_York')::date=${d} order by bar_end,id`;
   const models=[...new Set(runs.map(r=>r.model).filter(Boolean))].sort();
   const version=hash({policy:t.policy,models});
   const valid=runs.length>0&&runs.every(r=>r.ai_status==="completed"&&r.has_policy===true)&&models.length===1;
