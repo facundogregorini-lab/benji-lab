@@ -45,7 +45,7 @@ async function review(id:string,s:TechnicalSettings,payload:object,signal:string
   const cost=u?costUsd({input_tokens:u.input_tokens??0,cached_tokens:u.input_tokens_details?.cached_tokens??0,cache_write_tokens:u.input_tokens_details?.cache_write_tokens??0,output_tokens:u.output_tokens??0,reasoning_tokens:u.output_tokens_details?.reasoning_tokens??0},pricing):reserve;
   let decision:z.infer<typeof outputSchema>|null=null;
   try{if(response.status==="completed"&&cost<=cap){const parsed=outputSchema.parse(JSON.parse(response.output_text));if(parsed.action==="hold"||parsed.action===signal)decision=parsed;}}catch{/* invalid output stays rejected */}
-  await sql()`update technical_runs set ai_status=${decision?"completed":"rejected"},ai_decision=${sql().json(decision as never)},cost_usd=${Math.max(0,cost)},model=${response.model} where id=${id}`;
+  await sql()`update technical_runs set ai_status=${decision?"completed":"rejected"},ai_decision=${sql().json((decision?{...decision,reviewed_at:new Date().toISOString(),max_exposure:Number(current.max_exposure),audit_protocol:"paired-v1"}:null) as never)},cost_usd=${Math.max(0,cost)},model=${response.model} where id=${id}`;
  }catch{await sql()`update technical_runs set ai_status='failed' where id=${id}`;}
  finally{await sql()`update data_cache set expires_at=now() where key='lock:agent-analysis' and value->>'token'=${token}`;}
 }
