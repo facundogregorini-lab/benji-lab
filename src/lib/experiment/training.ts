@@ -8,7 +8,7 @@ import {tradingDays} from "@/lib/calendar/market";
 import {backtest} from "@/lib/technical/indicators";
 
 export async function trainingAuditSummary(){
- return sql()`select distinct on(kind) kind,protocol,data_cutoff::text,status,ai_cost_usd::float8,result-'daily'-'points' as summary,error from training_runs order by kind,data_cutoff desc,started_at desc`;
+ return sql()`select distinct on(kind,protocol) kind,protocol,data_cutoff::text,status,ai_cost_usd::float8,result-'daily'-'points'-'rebalances'-'coverageAudit'-'partitions'-'settlementAudit' as summary,error from training_runs order by kind,protocol,data_cutoff desc,started_at desc`;
 }
 export async function runTraining(now=new Date(), options:{trigger?:"cron"|"manual"}={}){
  const manual=options.trigger==="manual";
