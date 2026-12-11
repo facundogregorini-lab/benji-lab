@@ -8,6 +8,7 @@ import { selectCandidates } from "@/lib/intelligence/screen";
 import { PROMPT_VERSION, systemPrompt } from "@/lib/agent/prompt";
 import { reconcileAbandonedResponse, runInvestmentAgent, verifyModel } from "@/lib/agent/runner";
 import { workflowJournal } from "@/lib/agent/workflow-journal";
+import {withAgentExecution,reserveAgentRequest,linkAgentReservation} from "@/lib/agent/budget-reservation";
 import type { ToolContext } from "@/lib/agent/tools";
 import { mockAnalysis } from "@/lib/agent/mock";
 import type { Analysis } from "@/lib/agent/schema";
@@ -103,58 +104,38 @@ export function modelFor(p: Participant, config: ExperimentConfig) {
 }
 
 /** Corre el análisis para cada participante IA activo (cada uno es independiente). */
-export async function runAnalysis(opts: AnalysisOptions) {
+export async function runAnalysis(opts: AnalysisOptions):Promise<Record<string,unknown>> {
   opts={...opts,deadline:opts.deadline??Date.now()+240_000};
-  const token = randomUUID();
-  const lock = await sql()`insert into data_cache (key,value,source,expires_at) values ('lock:agent-analysis', ${sql().json({token})}, 'analysis-lock', now()+interval '15 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
-  if (!lock.length) return { skipped: "Ya hay un análisis en curso" };
-  try { return await runAnalysisLocked(opts); }
-  finally { await sql()`update data_cache set expires_at=now() where key='lock:agent-analysis' and value->>'token'=${token}`; }
-}
-
-async function runAnalysisLocked(opts: AnalysisOptions): Promise<Record<string,unknown>> {
-  const exp = await getCurrentExperiment();
-  if (!exp) throw new Error("No hay experimento creado");
+  const exp=await getCurrentExperiment();if(!exp)throw Error("No hay experimento creado");
   const {config,version}=await getConfig(exp.id);
   const all=await getParticipants(exp.id);
-  let ais=eligibleAgents(all,config,opts.tradingDate).filter(p=>opts.internalOnly?isInternalAgent(p,config):!isInternalAgent(p,config));
+  const ais=eligibleAgents(all,config,opts.tradingDate).filter(p=>opts.internalOnly?isInternalAgent(p,config):!isInternalAgent(p,config));
   if(exp.status==="draft"&&opts.forceDryRun)ais.push(...all.filter(p=>p.slug==="ai-main"&&!ais.some(a=>a.id===p.id)));
   const days=opts.runType==="manual"?[]:await calendarAround(opts.tradingDate);
-  if (!ais.length) throw new Error("No hay participantes IA");
-  // Only one paid workflow can be outstanding across invocations. The original
-  // run keeps its ID and reservation; another pipeline must not start new spend.
-  let [pending]=await sql()<{id:string;participant_id:string;trading_date:string;run_type:AnalysisOptions["runType"];dry_run:boolean;rebalance:boolean;settings_version:number;prompt_version:string}[]>`
-    select id,participant_id,trading_date,run_type,dry_run,settings_version,prompt_version,coalesce((agent_config->>'is_scheduled_rebalance')::boolean,false) rebalance
-    from agent_runs where experiment_id=${exp.id} and status='running' and agent_config->>'workflow_version'='2'
-    order by started_at limit 1`;
-  if(pending&&(pending.trading_date!==opts.tradingDate||pending.settings_version!==version||pending.prompt_version!==PROMPT_VERSION||(!pending.dry_run&&(config.kill_switch||flags.hardKillSwitch()||!config.agent_enabled)))){
-    const settled=await settleAbandonedWorkflow(pending,opts.deadline??Date.now()+120_000);
-    if(!settled)return {skipped:"Respuesta anterior sin conciliación; no se inicia gasto adicional"};
-    pending=undefined as unknown as typeof pending;
-  }
-  if(!opts.forceDryRun&&(config.kill_switch||flags.hardKillSwitch()||!config.agent_enabled))return {skipped:"Agentes pausados"};
-  const candidateCount=ais.length;
-  if(pending){
-    if(!ais.some(a=>a.id===pending.participant_id))return {skipped:"Otra cartera tiene un análisis pendiente"};
-    if(opts.runType==="manual"&&pending.run_type!=="manual")return {skipped:"Hay una ejecución programada pendiente"};
-    ais=ais.filter(a=>a.id===pending.participant_id);
-  }
-  const results: Record<string, unknown> = {};
-  for (const ai of ais) {
-    try {
-      if(opts.deadline&&Date.now()>opts.deadline-90_000){results[ai.slug]={ok:false,error:"Presupuesto de tiempo agotado; reintentar rutina"};continue;}
-      const c=configForAgent(ai,config);
-      const rebalance=opts.runType==="manual"?opts.isScheduledRebalance:isRebalanceDay(days,opts.tradingDate,c.rebalance_frequency,ai.start_date);
-      if(!pending&&opts.runType!=="manual"&&!rebalance&&c.analysis_frequency==="weekly_only"){results[ai.slug]={skipped:"Análisis sólo en rebalanceo"};continue;}
-      const localOpts=pending?{...opts,runType:pending.run_type,forceDryRun:pending.dry_run,isScheduledRebalance:pending.rebalance}:{...opts,runType:opts.runType==="manual"?"manual" as const:rebalance?"weekly" as const:"daily" as const,isScheduledRebalance:rebalance};
-      results[ai.slug] = isInternalAgent(ai,config) ? await runAnalysisFor(ai,localOpts) : flags.mocksAllowed()&&!flags.hasAlpaca()&&ai.slug==="ai-main" ? await runAnalysisFor(ai,localOpts) : await withParticipantAccount(ai,config,()=>runAnalysisFor(ai,localOpts));
-      const outcome=results[ai.slug];if(outcome&&typeof outcome==="object"&&"pending" in outcome)break;
-    } catch (e) {
-      results[ai.slug] = { error: (e as Error).message };
-    }
-  }
-  if(pending&&(candidateCount>1||pending.run_type==="manual")&&!Object.values(results).some(v=>v&&typeof v==="object"&&"pending" in v))results._continuation={pending:true,stopReason:"scheduled_agents_remaining"};
-  return results;
+  if(!ais.length)throw Error("No hay participantes IA");
+  const entries=await Promise.all(ais.map(async ai=>{
+   try{
+    const result=await withAgentExecution(ai.id,async()=>{
+     if(opts.deadline&&Date.now()>opts.deadline-90_000)return {pending:true,stopReason:"invocation_deadline"};
+     const [pending]=await sql()<{id:string;participant_id:string;trading_date:string;run_type:AnalysisOptions["runType"];dry_run:boolean;rebalance:boolean;settings_version:number;prompt_version:string}[]>`
+      select id,participant_id,trading_date,run_type,dry_run,settings_version,prompt_version,coalesce((agent_config->>'is_scheduled_rebalance')::boolean,false) rebalance
+      from agent_runs where experiment_id=${exp.id} and participant_id=${ai.id} and status='running' and agent_config->>'workflow_version'='2' order by started_at limit 1`;
+     if(pending&&(pending.trading_date!==opts.tradingDate||pending.settings_version!==version||pending.prompt_version!==PROMPT_VERSION||(!pending.dry_run&&(config.kill_switch||flags.hardKillSwitch()||!config.agent_enabled)))){
+      if(!await settleAbandonedWorkflow(pending,opts.deadline!))return {pending:true,stopReason:"prior_response_unreconciled"};
+      return {pending:true,stopReason:"prior_workflow_settled"};
+     }
+     if(!opts.forceDryRun&&(config.kill_switch||flags.hardKillSwitch()||!config.agent_enabled))return {skipped:"Agentes pausados"};
+     if(pending&&opts.runType==="manual"&&pending.run_type!=="manual")return {pending:true,stopReason:"scheduled_workflow_pending"};
+     const c=configForAgent(ai,config);
+     const rebalance=opts.runType==="manual"?opts.isScheduledRebalance:isRebalanceDay(days,opts.tradingDate,c.rebalance_frequency,ai.start_date);
+     if(!pending&&opts.runType!=="manual"&&!rebalance&&c.analysis_frequency==="weekly_only")return {skipped:"Análisis sólo en rebalanceo"};
+     const localOpts=pending?{...opts,runType:pending.run_type,forceDryRun:pending.dry_run,isScheduledRebalance:pending.rebalance}:{...opts,runType:opts.runType==="manual"?"manual" as const:rebalance?"weekly" as const:"daily" as const,isScheduledRebalance:rebalance};
+     return isInternalAgent(ai,config)?await runAnalysisFor(ai,localOpts):flags.mocksAllowed()&&!flags.hasAlpaca()&&ai.slug==="ai-main"?await runAnalysisFor(ai,localOpts):await withParticipantAccount(ai,config,()=>runAnalysisFor(ai,localOpts));
+    });
+    return [ai.slug,result] as const;
+   }catch(e){return [ai.slug,{error:(e as Error).message}] as const;}
+  }));
+  return Object.fromEntries(entries);
 }
 
 async function settleAbandonedWorkflow(run:{id:string;participant_id:string},deadline:number):Promise<boolean>{
@@ -362,16 +343,19 @@ async function analyze(
       committeeReview: (opts.runType === "weekly" || opts.runType === "manual") && env().AI_COMMITTEE_ENABLED === "true",
       toolContext,
       journal,
-      onAccepted:async(id)=>{
+      onAccepted:async(id,step)=>{
+        await linkAgentReservation(runId,step,id);
         await sql()`update agent_runs set agent_config=agent_config || ${sql().json({background_response_id:id} as never)}::jsonb where id=${runId} and status='running'`;
       },
-      beforePaidRequest:async(worstCaseCost)=>{
-        const latest=await getConfig(experimentId);
-        if(latest.version!==settingsVersion||(!f.dryRun&&(latest.config.kill_switch||flags.hardKillSwitch()||!latest.config.agent_enabled)))throw Error("Workflow configuration changed or paused");
-        const total=await aiCostForMonth(monthOf(nyDate()));
-        const profile=profileFor(ai,latest.config);
-        const available=Math.min(latest.config.budget.monthly_limit_usd-total,profile?profile.monthly_limit_usd-await aiCostForMonth(monthOf(nyDate()),ai.id):Infinity);
-        if(worstCaseCost>available)throw Error("Monthly budget insufficient before submission");
+      beforePaidRequest:async(worstCaseCost,step)=>{
+        const month=monthOf(nyDate());
+        await reserveAgentRequest(runId,ai.id,step,month,worstCaseCost,async()=>{
+          const latest=await getConfig(experimentId);
+          if(latest.version!==settingsVersion||(!f.dryRun&&(latest.config.kill_switch||flags.hardKillSwitch()||!latest.config.agent_enabled)))throw Error("Workflow configuration changed or paused");
+          const total=await aiCostForMonth(month);
+          const profile=profileFor(ai,latest.config);
+          return Math.min(latest.config.budget.monthly_limit_usd-total,profile?profile.monthly_limit_usd-await aiCostForMonth(month,ai.id):Infinity);
+        });
       },
       deadline: opts.deadline,
       onCheckpoint: async (progress) => {
