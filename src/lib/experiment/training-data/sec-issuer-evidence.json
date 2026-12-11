@@ -1,0 +1,229 @@
+{
+  "method": "Contemporaneous SEC documents reviewed for issuer identity. Dates are conservative evidence applicability windows, not exact filing dates. Never use current ticker alone; use only for absent or ambiguous historical evidence. No changes to price series or factor weights.",
+  "records": [
+    {
+      "symbol": "R",
+      "cik": "0000085961",
+      "from": "2017-03-01",
+      "to": "2018-03-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/85961/000008596117000013/a201610-k.htm",
+      "note": "Ryder common stock listed as R"
+    },
+    {
+      "symbol": "MRK",
+      "cik": "0000310158",
+      "from": "2017-05-01",
+      "to": "2018-05-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/310158/000031015817000016/R1.htm",
+      "note": "Registrant and trading symbol MRK"
+    },
+    {
+      "symbol": "JCI",
+      "cik": "0000833444",
+      "from": "2016-12-01",
+      "to": "2017-12-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/833444/000083344416000216/jciplc201610-k.htm",
+      "note": "Tyco successor Johnson Controls International, merger September 2016"
+    },
+    {
+      "symbol": "DLR",
+      "cik": "0001297996",
+      "from": "2018-03-01",
+      "to": "2019-03-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/1297996/000129799618000026/dlr12311710k.htm",
+      "note": "DLR common stock belongs to Digital Realty Trust Inc, not cofiling partnership"
+    },
+    {
+      "symbol": "F",
+      "cik": "0000037996",
+      "from": "2018-03-01",
+      "to": "2019-03-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/37996/000003799618000015/R1.htm",
+      "note": "Registrant and F common stock"
+    },
+    {
+      "symbol": "D",
+      "cik": "0000715957",
+      "from": "2018-03-01",
+      "to": "2019-03-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/715957/000119312518059578/R1.htm",
+      "note": "Dominion Energy Inc common stock, not subsidiaries"
+    },
+    {
+      "symbol": "WFC",
+      "cik": "0000072971",
+      "from": "2018-03-01",
+      "to": "2019-03-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/72971/000007297118000272/wfc-12312017x10k.htm",
+      "note": "Wells Fargo common stock WFC"
+    },
+    {
+      "symbol": "AXP",
+      "cik": "0000004962",
+      "from": "2018-03-01",
+      "to": "2019-03-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/4962/000000496218000032/R1.htm",
+      "note": "Registrant and trading symbol AXP"
+    },
+    {
+      "symbol": "NTRS",
+      "cik": "0000073124",
+      "from": "2018-03-01",
+      "to": "2019-03-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/73124/000007312418000141/R1.htm",
+      "note": "Northern Trust Corporation common stock NTRS"
+    },
+    {
+      "symbol": "RHI",
+      "cik": "0000315213",
+      "from": "2018-03-01",
+      "to": "2019-03-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/315213/000162828018001911/R1.htm",
+      "note": "Registrant and trading symbol RHI"
+    },
+    {
+      "symbol": "A",
+      "cik": "0001090872",
+      "from": "2017-12-31",
+      "to": "2018-12-31",
+      "source": "https://www.sec.gov/Archives/edgar/data/1090872/000109087217000018/a-10312017x10k.htm",
+      "note": "Agilent Technologies common stock"
+    },
+    {
+      "symbol": "GOOGL",
+      "cik": "0001652044",
+      "from": "2017-03-01",
+      "to": "2018-03-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/1652044/000165204417000008/goog10-kq42016.htm",
+      "note": "Class A stock GOOGL"
+    },
+    {
+      "symbol": "GOOGL",
+      "cik": "0001652044",
+      "from": "2018-03-01",
+      "to": "2019-03-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/1652044/000165204418000007/goog10-kq42017.htm",
+      "note": "Class A stock GOOGL"
+    },
+    {
+      "symbol": "NWSA",
+      "cik": "0001564708",
+      "from": "2016-09-01",
+      "to": "2017-09-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/1564708/000119312516679975/d210462d10k.htm",
+      "note": "News Corp class A NWSA"
+    },
+    {
+      "symbol": "NWSA",
+      "cik": "0001564708",
+      "from": "2018-08-25",
+      "to": "2019-08-25",
+      "source": "https://www.sec.gov/Archives/edgar/data/1564708/000119312518249117/d603651d10k.htm",
+      "note": "News Corp class A NWSA"
+    },
+    {
+      "symbol": "FOXA",
+      "cik": "0001308161",
+      "from": "2016-09-01",
+      "to": "2017-09-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/1308161/000156459016023961/fox-10k_20160630.htm",
+      "note": "Old Twenty-First Century Fox class A FOXA; never use for new Fox Corp"
+    },
+    {
+      "symbol": "FOXA",
+      "cik": "0001308161",
+      "from": "2018-08-25",
+      "to": "2019-02-28",
+      "source": "https://www.sec.gov/Archives/edgar/data/1308161/000156459018021493/fox-10k_20180630.htm",
+      "note": "Old Twenty-First Century Fox class A FOXA; end before Disney closing"
+    },
+    {
+      "symbol": "VIAB",
+      "cik": "0001339947",
+      "from": "2016-12-01",
+      "to": "2017-12-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/1339947/000133994716000110/via2016093010k.htm",
+      "note": "Viacom class B VIAB"
+    },
+    {
+      "symbol": "VIAB",
+      "cik": "0001339947",
+      "from": "2018-11-25",
+      "to": "2019-11-25",
+      "source": "https://www.sec.gov/Archives/edgar/data/1339947/000133994718000046/via2018093010k.htm",
+      "note": "Viacom class B VIAB"
+    },
+    {
+      "symbol": "LEN",
+      "cik": "0000920760",
+      "from": "2016-12-20",
+      "to": "2017-12-20",
+      "source": "https://www.sec.gov/Archives/edgar/data/920760/000162828016022086/ex991-20161130x8kq4.htm",
+      "note": "Lennar common stock LEN and LEN.B"
+    },
+    {
+      "symbol": "LEN",
+      "cik": "0000920760",
+      "from": "2017-02-01",
+      "to": "2018-02-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/920760/000162828017000327/len-20161130x10k.htm",
+      "note": "Lennar class A common stock"
+    },
+    {
+      "symbol": "LEN",
+      "cik": "0000920760",
+      "from": "2019-01-29",
+      "to": "2020-01-29",
+      "source": "https://www.sec.gov/Archives/edgar/data/920760/000162828019000598/len-20181130x10k.htm",
+      "note": "Lennar class A common stock"
+    },
+    {
+      "symbol": "BF.B",
+      "cik": "0000014693",
+      "from": "2016-06-09",
+      "to": "2017-06-09",
+      "source": "https://www.sec.gov/Archives/edgar/data/14693/000001469316000156/fy16_q4xer.htm",
+      "note": "Brown-Forman NYSE BFB, normalized BF.B"
+    },
+    {
+      "symbol": "BF.B",
+      "cik": "0000014693",
+      "from": "2018-07-01",
+      "to": "2019-07-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/14693/000001469318000084/bfb-2018430x10kapril.htm",
+      "note": "Brown-Forman class B"
+    },
+    {
+      "symbol": "CBS",
+      "cik": "0000813828",
+      "from": "2018-03-01",
+      "to": "2019-03-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/813828/000081382818000018/cbs_10k-123117.htm",
+      "note": "CBS Corporation class B stock"
+    },
+    {
+      "symbol": "AVGO",
+      "cik": "0001730168",
+      "from": "2018-06-20",
+      "to": "2019-06-20",
+      "source": "https://www.sec.gov/Archives/edgar/data/1730168/000173016818000019/avgo-05062018x10q.htm",
+      "note": "April 4 2018 one-for-one parent substitution, successor CIK"
+    },
+    {
+      "symbol": "WRK",
+      "cik": "0001732845",
+      "from": "2018-11-09",
+      "to": "2019-11-09",
+      "source": "https://www.sec.gov/Archives/edgar/data/1732845/000117184318007722/f8k12b_110718.htm",
+      "note": "November 2 2018 new publicly traded parent"
+    },
+    {
+      "symbol": "CI",
+      "cik": "0001739940",
+      "from": "2018-12-24",
+      "to": "2019-12-24",
+      "source": "https://www.sec.gov/Archives/edgar/data/1532063/000114036118045477/form8k.htm",
+      "note": "December 21 new Cigna CI common shares; new parent CIK corroborated by its 8-K"
+    }
+  ]
+}
