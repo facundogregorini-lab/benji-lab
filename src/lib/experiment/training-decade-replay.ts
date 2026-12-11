@@ -58,7 +58,7 @@ export async function runDecadeReplay(){
    if(!await ready())return {status:"partial",reason:"Operational priority"};
    const chunks=await sql()<{payload:{adjusted:FactorBar[];raw:FactorBar[]}}[]>`select payload from training_history_chunks where dataset=${PRICE} and chunk_key like ${year+":%"} order by chunk_key`;
    if(chunks.length!==32)throw Error("Incomplete year "+year);
-   for(const c of chunks){for(const b of c.payload.adjusted)priceBars.push(b);for(const b of c.payload.raw){if(monthSignals.has(b.date))raw.set(b.symbol+"|"+b.date,b.close);if((b.symbol==="CELG"&&b.date==="2019-11-20")||(b.symbol==="BMY"&&b.date==="2019-11-21"))corporateRaw.set(b.symbol+"|"+b.date,b);}}
+   for(const c of chunks){for(const b of c.payload.adjusted)priceBars.push(b);for(const b of c.payload.raw){if(monthSignals.has(b.date))raw.set(b.symbol+"|"+b.date,b.close);if((b.symbol==="CELG"&&b.date==="2019-11-20")||(b.symbol==="BMY"&&b.date==="2019-11-21")||(b.symbol==="CTRA"&&b.date==="2026-05-06")||(b.symbol==="DVN"&&b.date==="2026-05-07"))corporateRaw.set(b.symbol+"|"+b.date,b);}}
   }
   const ed=await claim("ed_statistical","ed-price-rank-walkforward-10y-v1");
   if(ed){try{
@@ -109,8 +109,9 @@ export async function runDecadeReplay(){
   }
   const coverage={identityRepairs,identityRepairCount:identityRepairs.length,recoveredRevenueInputs:repairedGrowth.size,frames:audits,minIdentity:Math.min(...audits.map(a=>a.identity/a.members)),minEligible:Math.min(...audits.map(a=>a.eligible/a.members))};
   const celg=corporateRaw.get("CELG|2019-11-20"),bmy=corporateRaw.get("BMY|2019-11-21");
-  if(!celg||!bmy)throw Error("Missing real raw corporate settlement prices");
-  const settlements:MergerSettlement[]=[{date:"2019-11-21",symbol:"CELG",lastDate:"2019-11-20",successor:"BMY",sharesPerShare:1,cashPerShare:50,rightsPerShare:1,rightsFirstTrade:2.30,rawLastClose:celg.close,rawSuccessorOpen:bmy.open,source:"https://www.sec.gov/Archives/edgar/data/14272/000114036119021048/ex99_1.htm",rightsSource:"https://www.sec.gov/Archives/edgar/data/14272/000001427220000082/bmy-20191231x10xk.htm"}];
+  const ctra=corporateRaw.get("CTRA|2026-05-06"),dvn=corporateRaw.get("DVN|2026-05-07");
+  if(!celg||!bmy||!ctra||!dvn)throw Error("Missing real raw corporate settlement prices");
+  const settlements:MergerSettlement[]=[{date:"2019-11-21",symbol:"CELG",lastDate:"2019-11-20",successor:"BMY",sharesPerShare:1,cashPerShare:50,rightsPerShare:1,rightsFirstTrade:2.30,rawLastClose:celg.close,rawSuccessorOpen:bmy.open,source:"https://www.sec.gov/Archives/edgar/data/14272/000114036119021048/ex99_1.htm",rightsSource:"https://www.sec.gov/Archives/edgar/data/14272/000001427220000082/bmy-20191231x10xk.htm"},{date:"2026-05-07",symbol:"CTRA",lastDate:"2026-05-06",successor:"DVN",sharesPerShare:.70,cashPerShare:0,rightsPerShare:0,rightsFirstTrade:0,rawLastClose:ctra.close,rawSuccessorOpen:dvn.open,source:"https://www.sec.gov/Archives/edgar/data/1090012/000119312526211971/d799973d8k.htm",rightsSource:"https://www.sec.gov/Archives/edgar/data/1090012/000119312526334340/dvn-20260630.htm"}];
   for(const [kind,protocol] of [["fundamental","buffy-pit-factor-proxy-10y-v1"],["hybrid","cliff-pit-factor-proxy-10y-v1"]] as const){
    if(!await ready())return {status:"partial",result};
    const id=await claim(kind,protocol);if(!id){result[kind]={status:"unchanged"};continue;}
