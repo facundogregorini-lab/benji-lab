@@ -40,6 +40,8 @@ async function complete(id:string,result:unknown){
 export async function runLongHistory(maxChunks=4){
  if(!Number.isInteger(maxChunks)||maxChunks<1||maxChunks>24)throw Error("Invalid chunk budget");
  if(!await ready())return {status:"skipped",reason:"Operational priority or paused"};
+ const [completedRuns]=await sql()<{n:number}[]>`select count(*)::int n from training_runs where status='completed' and protocol in ('john-fixed-rule-10y-v1','john-hourly-fixed-10y-v1') and data_cutoff=${HISTORY_END}`;
+ if(completedRuns.n===2)return {status:"unchanged",reason:"Both fixed SPY decade protocols already complete"};
  const token=randomUUID(),lock=await sql()`insert into data_cache(key,value,source,expires_at) values('lock:training-lab',${sql().json({token})},'training-lock',now()+interval '10 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
  if(!lock.length)return {status:"skipped",reason:"Training already running"};
  const dailyKey="2016-01_to_2026-12-10", dailyDataset="spy_daily_10y_v1",hourDataset="spy_15m_10y_v1",results:Record<string,unknown>={};
