@@ -8,6 +8,7 @@ import {TrainingComparisons} from "./comparisons";
 import {BenchySettingsCard} from "./benchy-settings";
 import {ResearchPanel} from "./research-panel";
 import {ReferencePanel} from "./reference-panel";
+import {CombinedPanel} from "./combined-panel";
 import {loadTrainingComparisons} from "@/lib/dashboard/training-comparisons";
 export const dynamic="force-dynamic";
 export const maxDuration=300;
@@ -29,6 +30,7 @@ export default async function TrainingPage(){
  <Card><CardBody><div className="flex items-center justify-between gap-3"><div><Badge tone={s.enabled?"pos":"neutral"}>{s.enabled?"Activo · histórico":"Pausado"}</Badge><p className="mt-2 text-xs text-muted">Adquisición diaria fuera de horario operativo · prioridad de producción.</p></div><form action={setTrainingEnabled}><input type="hidden" name="enabled" value={String(!s.enabled)}/><button className="rounded-lg border border-border px-3 py-2 text-sm">{s.enabled?"Pausar":"Reanudar"}</button></form></div><RunTrainingNow enabled={s.enabled}/><div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4"><Stat label="Experimentos recientes" value={String(runs.length)}/><Stat label="Costo IA registrado" value={fmtUsd(cost.total)}/><Stat label="Reserva inicial IA" value={fmtUsd(s.initial_ai_budget_usd)}/><Stat label="Tope mensual propuesto" value={fmtUsd(s.monthly_ai_budget_usd)}/></div><p className="mt-3 text-xs text-muted">Backtests cuantitativos sin consultas de IA; auditoría Benji con presupuesto independiente por set. Los costos de infraestructura se contabilizan fuera de este registro.</p></CardBody></Card>
  <ResearchPanel/>
  <ReferencePanel/>
+ <CombinedPanel/>
  <Card><CardHeader title="Validación prospectiva · Ed" description="Comparación de capacidad predictiva de Sol y Astra sobre las mismas cohortes, separada del proxy estadístico histórico."/><CardBody><a href="/ed" className="block text-sm text-accent">Abrir pronósticos y resultados de Ed ↗</a></CardBody></Card>
  <BenchySettingsCard/>
  <TrainingComparisons rows={comparisons}/>
