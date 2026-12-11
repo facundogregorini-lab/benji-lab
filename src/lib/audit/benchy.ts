@@ -105,7 +105,7 @@ export async function collectAuditEvidence(date:string){
  for(const a of technical.filter(t=>t.frequency))series[a.strategy]=marks.filter(p=>p.id===a.strategy&&nyMinutes(new Date(p.bar_end))===closing.get(p.date));
  const benchmark=await sql()<{date:string;index:number}[]>`select date::text,close::float8 index from price_bars where symbol='SPY' and adjustment='raw' and not is_mock and date<=${date} order by date`;
  const commonComparison={...alignedWindow(series,benchmark,date),basis:"Common observed daily NAV dates vs raw SPY price; no synthetic opening baseline",limitations:"Native execution costs and dividends differ. Technical NAV excludes dividends; this is a common-window descriptive diagnostic, not an economically identical performance ranking."};
- const [previous]=await sql()<{evidence:Parameters<typeof compareAudits>[1];assessment:{recommendations?:Parameters<typeof compareAudits>[2]}|null}[]>`select evidence,assessment from benchy_audits where status='completed' and evidence->>'date'<${date} and evidence->>'experiment'=${exp.id} order by evidence->>'date' desc,created_at desc limit 1`;
+ const [previous]=await sql()<{evidence:Parameters<typeof compareAudits>[1];assessment:{recommendations?:Parameters<typeof compareAudits>[2]}|null}[]>`select jsonb_build_object('date',evidence->'date','rubricVersion',evidence->'rubricVersion','agents',(select coalesce(jsonb_agg(jsonb_build_object('id',a->'id','score',a->'score','coverage',a->'coverage','metrics',a->'metrics')),'[]'::jsonb) from jsonb_array_elements(evidence->'agents') a)) evidence,jsonb_build_object('recommendations',assessment->'recommendations') assessment from benchy_audits where status='completed' and evidence->>'date'<${date} and evidence->>'experiment'=${exp.id} order by evidence->>'date' desc,created_at desc limit 1`;
  const evolution=compareAudits(result,previous?.evidence??null,previous?.assessment?.recommendations??[],AUDIT_VERSION,date);
  const sourceVerification=await auditSourceSample(successfulRunIds,date);
  const pairedTechnical=await pairedTechnicalEvidence(date);
@@ -121,7 +121,7 @@ export async function runBenchy(date=nyDate(),options:{evidenceDate?:string;defe
  const deadline=options.deadline??Date.now()+150_000;
  const settings=await getBenchySettings();
  if(!settings.benchy_enabled)return {skipped:"Benji pausado"};
- const [existing]=await sql()<{id:string;status:string;model:string|null;cost_usd:number;evidence:AuditEvidence}[]>`select id,status,model,cost_usd::float8,evidence from benchy_audits where audit_date=${date}`;
+ const [existing]=await sql()<{id:string;status:string;model:string|null;cost_usd:number;evidence:AuditEvidence}[]>`select id,status,model,cost_usd::float8,case when status='running' then evidence else jsonb_build_object('rubricVersion',evidence->'rubricVersion','setBudgetUsd',evidence->'setBudgetUsd') end evidence from benchy_audits where audit_date=${date}`;
  if(existing&&(existing.status!=="running"||existing.evidence.setBudgetUsd===undefined||existing.evidence.rubricVersion!==AUDIT_VERSION))return {skipped:"Auditoría ya registrada o llamada reservada"};
  let evidence:AuditEvidence,id:string;
  if(existing){evidence=existing.evidence;id=existing.id;}
