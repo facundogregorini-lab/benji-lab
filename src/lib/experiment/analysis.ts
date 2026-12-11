@@ -291,6 +291,15 @@ async function analyze(
       cacheKey: `aal-${ai.id}`,
       committeeReview: (opts.runType === "weekly" || opts.runType === "manual") && env().AI_COMMITTEE_ENABLED === "true",
       toolContext: { cutoffDate: opts.cutoffDate, cutoffTs: snapshot.data_cutoff.news_until, participantId: ai.id, screen, names, fundamentals, prices, portfolio: portfolioPublic },
+      deadline: opts.deadline,
+      onCheckpoint: async (progress) => {
+        await sql()`update agent_runs set model_resolved = ${progress.modelResolved},
+          tool_calls = ${sql().json(progress.toolCalls as never)}, response_ids = ${progress.responseIds},
+          input_tokens = ${progress.usage.input_tokens}, cached_tokens = ${progress.usage.cached_tokens},
+          cache_write_tokens = ${progress.usage.cache_write_tokens}, output_tokens = ${progress.usage.output_tokens},
+          reasoning_tokens = ${progress.usage.reasoning_tokens}, cost_usd = ${progress.costUsd}
+          where id = ${runId} and status = 'running'`;
+      },
       onUsage: async (responseId, model, u, c) => {
         await sql()`insert into ai_usage (run_id, participant_id, model, response_id, input_tokens, cached_tokens, cache_write_tokens, output_tokens, reasoning_tokens, cost_usd, pricing)
           values (${runId}, ${ai.id}, ${model}, ${responseId}, ${u.input_tokens}, ${u.cached_tokens}, ${u.cache_write_tokens}, ${u.output_tokens}, ${u.reasoning_tokens}, ${c}, ${sql().json(pricingFor(model) as never)})

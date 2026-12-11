@@ -22,7 +22,7 @@ export function hourlyBacktest(raw:Bar[],dailyRaw:Bar[],sessions:Session[],start
  for(const s of expected){if(counts.get(s.date)!==Math.floor((parseHHMM(s.close)-parseHHMM(s.open))/15))throw Error("Incomplete 15-minute session: "+s.date);}
  const create=()=>({cash:10000,qty:0,peak:10000,drawdown:0,trades:0,last:10000,returns:[] as number[]});
  const books={technical:create(),sma200:create(),spy:create()};
- const fee=costBps/10000;let cursor=0,windowStart=0,techTarget=0,baseline=0,day="",previousEquity={technical:10000,sma200:10000,spy:10000};
+ const fee=costBps/10000;let cursor=0,windowStart=0,techTarget=0,baseline=0,day="";const previousEquity={technical:10000,sma200:10000,spy:10000};
  const points:{date:string;technical:number;sma200:number;spy:number}[]=[];
  let structural:ReturnType<typeof indicators>|undefined;
  for(let i=first;i<bars.length;i++){
