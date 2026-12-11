@@ -14,6 +14,11 @@ async function main(){
   console.log("BENJI_IDENTITY_OUTCOME "+JSON.stringify(await runIdentityHistory(8)));
   console.log("BENJI_UNIVERSE_OUTCOME "+JSON.stringify(await runUniverseHistory(96,160)));
  }
+ for(let i=0;i<5&&Date.now()-started<720000;i++){
+  const repair=await runRevenueRepair(160);
+  console.log("BENJI_REVENUE_REPAIR "+JSON.stringify(repair));
+  if(repair.status==="skipped"||!repair.progress?.some(x=>x.status==="pending"||x.status==="failed"))break;
+ }
  console.log("BENJI_DECADE_OUTCOME "+JSON.stringify(await runDecadeReplay()));
 }
  finally{await sql().end({timeout:5});}
