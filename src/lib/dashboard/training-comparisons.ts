@@ -7,7 +7,7 @@ type Run={id:string;kind:string;protocol:string;status:string;started_at:string;
 export async function loadTrainingComparisons(){
  const [runs,competition,technical]=await Promise.all([
  sql()<Run[]>`select id,kind,protocol,status,started_at::text,data_cutoff::text,ai_cost_usd::float8,result from training_runs order by started_at desc,id`,
- loadCompetition(),loadTechnicalOverview(true)]);
+ loadCompetition().catch(()=>null),loadTechnicalOverview(true).catch(()=>[])]);
  const live=new Map<string,{name:string;model:string|null;start:string|null;end:string|null;points:{date:string;value:number}[];ret:number|null;market:number|null}>();
  if(competition&&!competition.experiment.isMock){
  for(const row of competition.rows.filter(r=>r.kind==="ai_agent")){
@@ -25,12 +25,13 @@ export async function loadTrainingComparisons(){
  const prepared=runs.map(r=>{
  const v=r.result,key=v?.metrics?.strategy?"strategy":"technical",a=v?.metrics?.[key]?.returnPct??null,b=v?.metrics?.spy?.returnPct??null;
  const pairs:Pair[]=(v?.points??[]).map(p=>({date:String(p.date),a:Number(p[key]),b:Number(p.spy)}));
- const active=r.status==="completed"&&a!==null&&b!==null?pairedReturns(pairs,10000):[];
+ const edValues=r.status==="completed"&&r.kind==="ed_statistical"?(v?.daily??[]).filter(p=>Number.isFinite(p.base_brier)&&Number.isFinite(p.brier)).map(p=>p.base_brier-p.brier):[];
+ const active=r.status==="completed"&&a!==null&&b!==null?pairedReturns(pairs,10000):edValues;
  const l=live.get(r.kind),overlap=l&&r.status==="completed"?matchedWindow(pairs,l.points):null;
  const {result:_,...meta}=r;
  return {...meta,start:v?.start??v?.first_test??null,end:v?.end??v?.last_test??null,ret:a,market:b,delta:a!==null&&b!==null?a-b:null,active,overlap,live:l?{name:l.name,model:l.model,start:l.start,end:l.end,ret:l.ret,market:l.market}:null,ed:r.kind==="ed_statistical"?{brier:v?.brier??null,base:v?.base_brier??null,signals:v?.selected_signals??null,sessions:v?.test_sessions??null}:null};
  });
- const marketTests=compareSamples(prepared.map(r=>({values:r.active,delta:r.delta})));
+ const marketTests=compareSamples(prepared.map(r=>({values:r.active,delta:r.ed&&r.ed.brier!==null&&r.ed.base!==null?r.ed.base-r.ed.brier:r.delta})));
  const liveTests=compareSamples(prepared.map(r=>({values:r.overlap?.values??[],delta:r.overlap?.delta??null})));
  return prepared.map(({active,overlap,...r},i)=>({...r,marketTest:marketTests[i],overlap:overlap?{start:overlap.start,end:overlap.end,n:overlap.n,test:overlap.test,live:overlap.live,market:overlap.market,delta:overlap.delta}:null,liveTest:liveTests[i]}));
 }
