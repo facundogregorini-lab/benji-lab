@@ -1,12 +1,26 @@
 import "server-only";
+import {unstable_cache} from "next/cache";
 import {sql} from "@/lib/db";
 import {loadCompetition} from "./competition";
 import {loadTechnicalOverview} from "./technical-overview";
 import {compareSamples,pairedReturns,matchedWindow,type Pair} from "../metrics/training-comparison";
 type Run={id:string;kind:string;protocol:string;status:string;started_at:string;data_cutoff:string;ai_cost_usd:number;result:{start?:string;end?:string;first_test?:string;last_test?:string;metrics?:Record<string,{returnPct:number}>;points?:Record<string,number|string>[];daily?:{date:string;brier:number;base_brier:number}[];brier?:number;base_brier?:number;test_sessions?:number;selected_signals?:number}|null};
+/** Cache only projected historical observations, keyed by the row's database version.
+ * Live paper points remain uncached. Never load full research archives for a dashboard. */
+async function historyRuns():Promise<Run[]>{
+ const meta=await sql()< (Omit<Run,"result">&{version:string})[]>`select id,kind,protocol,status,started_at::text,data_cutoff::text,ai_cost_usd::float8,xmin::text version from training_runs order by started_at desc,id`;
+ return Promise.all(meta.map(async ({version,...r})=>{
+  const load=unstable_cache(async()=>{
+   const [row]=await sql()< {result:Run["result"]}[]>`select case when result is null then null else jsonb_build_object('start',result->'start','end',result->'end','first_test',result->'first_test','last_test',result->'last_test','metrics',result->'metrics','points',case when jsonb_typeof(result->'points')='array' then (select jsonb_agg(jsonb_build_object('date',p->'date','strategy',p->'strategy','technical',p->'technical','spy',p->'spy') order by n) from jsonb_array_elements(result->'points') with ordinality x(p,n)) else null end,'daily',case when kind='ed_statistical' and jsonb_typeof(result->'daily')='array' then (select jsonb_agg(jsonb_build_object('date',p->'date','brier',p->'brier','base_brier',p->'base_brier') order by n) from jsonb_array_elements(result->'daily') with ordinality x(p,n)) else null end,'brier',result->'brier','base_brier',result->'base_brier','test_sessions',result->'test_sessions','selected_signals',result->'selected_signals') end result from training_runs where id=${r.id} and xmin::text=${version}`;
+   if(!row)throw Error("Historical comparison changed during read");
+   return row.result;
+  },["training-comparison-projected-v1",r.id,version],{revalidate:86400});
+  return {...r,result:await load()};
+ }));
+}
 export async function loadTrainingComparisons(){
  const [runs,competition,technical]=await Promise.all([
- sql()<Run[]>`select id,kind,protocol,status,started_at::text,data_cutoff::text,ai_cost_usd::float8,result from training_runs order by started_at desc,id`,
+ historyRuns(),
  loadCompetition().catch(()=>null),loadTechnicalOverview(true).catch(()=>[])]);
  const live=new Map<string,{name:string;model:string|null;start:string|null;end:string|null;points:{date:string;value:number}[];ret:number|null;market:number|null}>();
  if(competition&&!competition.experiment.isMock){
