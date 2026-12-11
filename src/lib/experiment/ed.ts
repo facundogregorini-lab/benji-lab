@@ -9,6 +9,7 @@ import {buildScreen,compactScreenRow,marketContext} from "@/lib/intelligence/con
 import {addDays,nyDate,nyMinutes,parseHHMM,monthOf} from "@/lib/calendar/time";
 import {tradingDays,tradingDayInfo} from "@/lib/calendar/market";
 import {pricingFor} from "@/lib/experiment/analysis";
+import {getBenchySettings} from "./benchy-schedule";
 import {costUsd,worstCaseCallCost} from "@/lib/agent/pricing";
 export const PROTOCOL="ed-v1-relative-open-close";
 export const ED_MODELS=["gpt-6.2-sol","gpt-6.2-astra"] as const;
@@ -73,7 +74,11 @@ export async function runEd(){
    if(nyDate()!==today||nyMinutes()>=parseHHMM(session.open)-3)break;
    const [prior]=await sql()`select id from ed_runs where session_date=${today} and model_requested=${model}`;if(prior)continue;
    const [spent]=await sql()<{month:number;day:number}[]>`select coalesce(sum(cost_usd),0)::float8 month,coalesce(sum(cost_usd) filter(where session_date=${today}),0)::float8 day from ed_runs where to_char(session_date,'YYYY-MM')=${monthOf(today)}`;
-   const remaining=Math.min(settings.monthly_cap_usd-spent.month,settings.daily_cap_usd-spent.day,config.budget.monthly_limit_usd-await aiCostForMonth(monthOf(today)),config.budget.max_run_cost_usd);
+   const lab=await getBenchySettings();
+   if(!lab.enabled)break;
+   const month=monthOf(today);
+   const [research]=await sql()<{n:number}[]>`select (coalesce((select sum(ai_cost_usd) from training_runs where to_char(started_at at time zone 'America/Argentina/Buenos_Aires','YYYY-MM')=${month}),0)+coalesce((select sum(coalesce(actual_cost_usd,reserved_usd)) from training_ai_reviews where to_char(started_at at time zone 'America/Argentina/Buenos_Aires','YYYY-MM')=${month}),0)+coalesce((select sum(cost_usd) from benchy_audits where to_char(audit_date,'YYYY-MM')=${month}),0))::float8 n`;
+   const remaining=Math.min(Number(settings.monthly_cap_usd)-spent.month,Number(settings.daily_cap_usd)-spent.day,lab.benchy_set_budget_usd-spent.day,lab.monthly_ai_budget_usd-spent.month-Number(research?.n??0),config.budget.monthly_limit_usd-await aiCostForMonth(month),config.budget.max_run_cost_usd);
    const pricing=pricingFor(model),text={format:{type:"json_schema" as const,name:"ed_predictions",schema:responseSchema,strict:true}};
    // Refuse requests whose conservative reservation would exceed any cap.
    const count=await client.responses.inputTokens.count({model,instructions,input,text});
