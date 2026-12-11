@@ -8,21 +8,21 @@ export function edLongBacktest(bars:FactorBar[],spy:FactorBar[],members:(date:st
  const sessions=spy.filter(b=>b.date<=end).sort((a,b)=>a.date.localeCompare(b.date));
  const bySymbol=new Map<string,Map<string,FactorBar>>();
  for(const b of bars){let m=bySymbol.get(b.symbol);if(!m){m=new Map();bySymbol.set(b.symbol,m);}m.set(b.date,b);}
- const days:EdDay[]=[];
+ function* days():Generator<EdDay>{
  for(let i=61;i<sessions.length;i++){
-  const s=sessions[i],universe=members(s.date),rows:EdDay["rows"]=[];
+  const s=sessions[i],universe=members(s.date),rows:EdDay["rows"]=[],window=sessions.slice(i-61,i+1);
   for(const symbol of universe){
    const h=bySymbol.get(symbol);if(!h)continue;
-   const prev=sessions.slice(i-61,i+1).map(x=>h.get(x.date));
+   const prev=window.map(x=>h.get(x.date));
    if(prev.some(b=>!b||b.open<=0||b.close<=0))continue;
    const b=prev[61]!,c=prev[60]!.close;
    rows.push({symbol,m5:c/prev[55]!.close-1,m20:c/prev[40]!.close-1,m60:c/prev[0]!.close-1,ret:b.close/b.open-1,bm:s.close/s.open-1});
   }
-  days.push({date:s.date,members:universe.length,rows});
- }
- return edFromDays(days,start,end,minCoverage);
+  yield {date:s.date,members:universe.length,rows};
+ }}
+ return edFromDays(days(),start,end,minCoverage);
 }
-export function edFromDays(days:EdDay[],start:string,end:string,minCoverage=.8){
+export function edFromDays(days:Iterable<EdDay>,start:string,end:string,minCoverage=.8){
  const past=zero();let trainDays=0;const outcomes:{date:string;train_days:number;n:number;accuracy:number;brier:number;base_brier:number;up_rate:number;selected:number;net_excess:number|null;net_absolute:number|null;coverage:number}[]=[];
  let lastCoefficients:unknown=null;
  for(const day of days){
