@@ -72,6 +72,9 @@ export async function runDecadeReplay(){
    const initial=await sql()<{payload:{cik:string;frame:Filing}}[]>`select payload from training_history_chunks where dataset=${FIRST} and chunk_key=any(${keys}::text[])`;
    for(const {payload} of initial)filings.set(payload.cik+"|"+payload.frame.signalDate,payload.frame);
   }
+  const repairedGrowth=new Map<string,number>();
+  const supplements=await sql()<{payload:{cik:string;recovered:{signalDate:string;growth:number;current:{filed:string;end:string};prior:{filed:string;end:string}}[]}}[]>`select payload from training_history_chunks where dataset='sp500_sec_revenue_repair_v1'`;
+  for(const {payload} of supplements)for(const f of payload.recovered)if(Number.isFinite(f.growth)&&f.current.filed<f.signalDate&&f.prior.filed<f.signalDate&&f.current.end<f.signalDate&&f.prior.end<f.signalDate)repairedGrowth.set(payload.cik+"|"+f.signalDate,f.growth);
   const histories=new Map<string,FactorBar[]>();for(const b of priceBars){const a=histories.get(b.symbol)??[];a.push(b);histories.set(b.symbol,a);}for(const a of histories.values())a.sort((x,y)=>x.date.localeCompare(y.date));
   const frames:FactorFrame[]=[];
   const audits:{signalDate:string;members:number;identity:number;filing:number;priced:number;eligible:number}[]=[];
@@ -90,12 +93,12 @@ export async function runDecadeReplay(){
     if(history.slice(-64).some((b,i)=>b.date!==recentCalendar[i]))continue;
     const features=priceFeatures(symbol,history);if(!features)continue;priced++;
     const marketCap=f.balance.sharesOutstanding?.value?f.balance.sharesOutstanding.value*close:null;
-    candidates.push({symbol,issuer:cik,asOf:signalDate,latestFiled:f.latestFiled,sector:"unclassified",price:{...features,r12m1m:features.r3m},fcfYield:ratio(f.derived.freeCashFlowTtm,marketCap),earningsYield:ratio(f.ttm.netIncome?.value,marketCap),operatingMargin:f.derived.operatingMargin,roe:f.derived.roe,debtToEquity:f.derived.debtToEquity,revenueGrowthYoY:f.derived.revenueGrowthYoY});
+    candidates.push({symbol,issuer:cik,asOf:signalDate,latestFiled:f.latestFiled,sector:"unclassified",price:{...features,r12m1m:features.r3m},fcfYield:ratio(f.derived.freeCashFlowTtm,marketCap),earningsYield:ratio(f.ttm.netIncome?.value,marketCap),operatingMargin:f.derived.operatingMargin,roe:f.derived.roe,debtToEquity:f.derived.debtToEquity,revenueGrowthYoY:f.derived.revenueGrowthYoY??repairedGrowth.get(cik+"|"+signalDate)??null});
    }
    const eligible=scoreUniverse(candidates).filter(r=>r.scores.value!=null&&r.scores.quality!=null&&r.scores.growth!=null).length;
    audits.push({signalDate,members:universe.length,identity,filing,priced,eligible});frames.push({signalDate,tradeDate,members:universe,candidates});
   }
-  const coverage={frames:audits,minIdentity:Math.min(...audits.map(a=>a.identity/a.members)),minEligible:Math.min(...audits.map(a=>a.eligible/a.members))};
+  const coverage={recoveredRevenueInputs:repairedGrowth.size,frames:audits,minIdentity:Math.min(...audits.map(a=>a.identity/a.members)),minEligible:Math.min(...audits.map(a=>a.eligible/a.members))};
   for(const [kind,protocol] of [["fundamental","buffy-pit-factor-proxy-10y-v1"],["hybrid","cliff-pit-factor-proxy-10y-v1"]] as const){
    if(!await ready())return {status:"partial",result};
    const id=await claim(kind,protocol);if(!id){result[kind]={status:"unchanged"};continue;}
