@@ -67,7 +67,7 @@ export async function runIdentityHistory(maxChunks=3){
  if(!lock.length)return {status:"skipped",reason:"Training running"};
  try{
   await sql()`insert into training_history_tasks(dataset,chunk_key,status) select ${DATASET},unnest(${quarters}::text[]),'pending' on conflict do nothing`;
-  const tasks=await sql()<{chunk_key:string}[]>`select chunk_key from training_history_tasks where dataset=${DATASET} and status<>'completed' and attempts<3 order by attempts,chunk_key limit ${maxChunks}`;
+  const tasks=await sql()<{chunk_key:string}[]>`select chunk_key from training_history_tasks where dataset=${DATASET} and status<>'completed' and (attempts<3 or (chunk_key in ('2026q2','2026q3') and error='Error: SEC HTTP 404')) order by attempts,chunk_key limit ${maxChunks}`;
   const started=Date.now();
   for(const t of tasks){
    if(Date.now()-started>200000||!await ready())break;
@@ -75,7 +75,7 @@ export async function runIdentityHistory(maxChunks=3){
    try{
     let response=await fetchWithRetry(url,{headers:{"User-Agent":ua,Accept:"application/zip"}},{limiter,timeoutMs:30000,retries:1});
     if(response.status===404){await response.body?.cancel();url="https://www.sec.gov/files/datastandardsinnovation/data/insider-transactions-data-sets/"+t.chunk_key+"_form345.zip";response=await fetchWithRetry(url,{headers:{"User-Agent":ua,Accept:"application/zip"}},{limiter,timeoutMs:30000,retries:1});}
-    if(!response.ok)throw Error("SEC HTTP "+response.status);
+    if(!response.ok)throw Error("SEC archive HTTP "+response.status+" at "+url);
     const declared=Number(response.headers.get("content-length")??0);if(declared>32*1024*1024)throw Error("Archive too large");
     const bytes=Buffer.from(await response.arrayBuffer());if(bytes.length>32*1024*1024)throw Error("Archive too large");
     const evidence=parseIssuerEvidence(submissionText(bytes));
