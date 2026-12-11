@@ -73,8 +73,8 @@ export async function runDecadeReplay(){
    for(const {payload} of initial)filings.set(payload.cik+"|"+payload.frame.signalDate,payload.frame);
   }
   const repairedGrowth=new Map<string,number>();
-  const supplements=await sql()<{payload:{cik:string;recovered:{signalDate:string;growth:number;current:{filed:string;end:string};prior:{filed:string;end:string}}[]}}[]>`select payload from training_history_chunks where dataset='sp500_sec_revenue_repair_v1'`;
-  for(const {payload} of supplements)for(const f of payload.recovered)if(Number.isFinite(f.growth)&&f.current.filed<f.signalDate&&f.prior.filed<f.signalDate&&f.current.end<f.signalDate&&f.prior.end<f.signalDate)repairedGrowth.set(payload.cik+"|"+f.signalDate,f.growth);
+  const supplements=await sql()<{payload:{cik:string;recovered:{signalDate:string;growth:number;current:{filed:string;end:string};prior:{filed:string;end:string}}[]}}[]>`select payload from training_history_chunks where dataset in ('sp500_sec_revenue_repair_v1','sp500_sec_revenue_repair_v2') order by dataset asc`;
+  for(const {payload} of supplements)for(const f of payload.recovered)if(Number.isFinite(f.growth)&&f.current.filed<f.signalDate&&f.prior.filed<f.signalDate&&f.current.end<f.signalDate&&f.prior.end<f.signalDate){const k=payload.cik+"|"+f.signalDate;if(!repairedGrowth.has(k))repairedGrowth.set(k,f.growth);}
   const histories=new Map<string,FactorBar[]>();for(const b of priceBars){const a=histories.get(b.symbol)??[];a.push(b);histories.set(b.symbol,a);}for(const a of histories.values())a.sort((x,y)=>x.date.localeCompare(y.date));
   const frames:FactorFrame[]=[];
   const audits:{signalDate:string;members:number;identity:number;filing:number;priced:number;eligible:number}[]=[];
