@@ -3,7 +3,7 @@ import {NextResponse} from "next/server";
 import {env} from "@/lib/env";
 import {nyParts} from "@/lib/calendar/time";
 import {runLongHistory} from "@/lib/experiment/training-history";
-import {runUniverseHistory} from "@/lib/experiment/training-universe-history";
+import {runFullOhlcHistory,runUniverseHistory} from "@/lib/experiment/training-universe-history";
 import {runIdentityHistory} from "@/lib/experiment/training-identity-history";
 import {runDecadeReplay} from "@/lib/experiment/training-decade-replay";
 export const maxDuration=300;
@@ -17,7 +17,7 @@ export async function GET(req:Request){
  try{
   // Alternate tasks by hour to keep each serverless invocation bounded; no paid model calls.
   const h=new Date().getUTCHours();
-  const result=h===3||h===6?await runLongHistory(24):h===4||h===7?await runIdentityHistory(8):h===9?await runDecadeReplay():await runUniverseHistory(72,120);
+  const result=h===3||h===6?await runLongHistory(24):h===4||h===7?await runFullOhlcHistory(64):h===9?await runDecadeReplay():await runUniverseHistory(72,120);
   return NextResponse.json({ok:true,result});
  }catch{return NextResponse.json({ok:false,error:"History acquisition failed; see task journal"},{status:500});}
 }
