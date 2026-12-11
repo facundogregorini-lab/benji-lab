@@ -7,6 +7,8 @@ import { buildScreen, compactScreenRow, decisionHistory, marketContext, portfoli
 import { selectCandidates } from "@/lib/intelligence/screen";
 import { PROMPT_VERSION, systemPrompt } from "@/lib/agent/prompt";
 import { runInvestmentAgent, verifyModel } from "@/lib/agent/runner";
+import { workflowJournal } from "@/lib/agent/workflow-journal";
+import type { ToolContext } from "@/lib/agent/tools";
 import { mockAnalysis } from "@/lib/agent/mock";
 import type { Analysis } from "@/lib/agent/schema";
 import type { Pricing, Usage } from "@/lib/agent/pricing";
@@ -47,6 +49,8 @@ export function pricingFor(model: string): Pricing {
     source: "env OPENAI_PRICE_* (verificado en developers.openai.com/api/docs/pricing el 2026-12-09)",
   };
 }
+
+function fingerprintPortfolio(portfolio:unknown){return createHash("sha256").update(JSON.stringify(portfolio)).digest("hex");}
 
 export const clientOrderId = (decisionId: string, side: string) =>
   `aal-${createHash("sha256").update(`${decisionId}:${side}`).digest("hex").slice(0, 32)}`;
@@ -112,19 +116,32 @@ async function runAnalysisLocked(opts: AnalysisOptions): Promise<Record<string,u
   if (!exp) throw new Error("No hay experimento creado");
   const {config}=await getConfig(exp.id);
   const all=await getParticipants(exp.id);
-  const ais=eligibleAgents(all,config,opts.tradingDate).filter(p=>opts.internalOnly?isInternalAgent(p,config):!isInternalAgent(p,config));
+  let ais=eligibleAgents(all,config,opts.tradingDate).filter(p=>opts.internalOnly?isInternalAgent(p,config):!isInternalAgent(p,config));
   if(exp.status==="draft"&&opts.forceDryRun)ais.push(...all.filter(p=>p.slug==="ai-main"&&!ais.some(a=>a.id===p.id)));
   const days=opts.runType==="manual"?[]:await calendarAround(opts.tradingDate);
   if (!ais.length) throw new Error("No hay participantes IA");
+  // Only one paid workflow can be outstanding across invocations. The original
+  // run keeps its ID and reservation; another pipeline must not start new spend.
+  const [pending]=await sql()<{participant_id:string;trading_date:string;run_type:AnalysisOptions["runType"];dry_run:boolean;rebalance:boolean}[]>`
+    select participant_id,trading_date,run_type,dry_run,coalesce((agent_config->>'is_scheduled_rebalance')::boolean,false) rebalance
+    from agent_runs where status='running' and agent_config->>'workflow_version'='2'
+    order by started_at limit 1`;
+  if(pending){
+    if(pending.trading_date!==opts.tradingDate)return {skipped:"Análisis pendiente de otra sesión; requiere conciliación antes de continuar"};
+    if(!ais.some(a=>a.id===pending.participant_id))return {skipped:"Otra cartera tiene un análisis pendiente"};
+    if(opts.runType==="manual"&&pending.run_type!=="manual")return {skipped:"Hay una ejecución programada pendiente"};
+    ais=ais.filter(a=>a.id===pending.participant_id);
+  }
   const results: Record<string, unknown> = {};
   for (const ai of ais) {
     try {
       if(opts.deadline&&Date.now()>opts.deadline-90_000){results[ai.slug]={ok:false,error:"Presupuesto de tiempo agotado; reintentar rutina"};continue;}
       const c=configForAgent(ai,config);
       const rebalance=opts.runType==="manual"?opts.isScheduledRebalance:isRebalanceDay(days,opts.tradingDate,c.rebalance_frequency,ai.start_date);
-      if(opts.runType!=="manual"&&!rebalance&&c.analysis_frequency==="weekly_only"){results[ai.slug]={skipped:"Análisis sólo en rebalanceo"};continue;}
-      const localOpts={...opts,runType:opts.runType==="manual"?"manual" as const:rebalance?"weekly" as const:"daily" as const,isScheduledRebalance:rebalance};
+      if(!pending&&opts.runType!=="manual"&&!rebalance&&c.analysis_frequency==="weekly_only"){results[ai.slug]={skipped:"Análisis sólo en rebalanceo"};continue;}
+      const localOpts=pending?{...opts,runType:pending.run_type,forceDryRun:pending.dry_run,isScheduledRebalance:pending.rebalance}:{...opts,runType:opts.runType==="manual"?"manual" as const:rebalance?"weekly" as const:"daily" as const,isScheduledRebalance:rebalance};
       results[ai.slug] = isInternalAgent(ai,config) ? await runAnalysisFor(ai,localOpts) : flags.mocksAllowed()&&!flags.hasAlpaca()&&ai.slug==="ai-main" ? await runAnalysisFor(ai,localOpts) : await withParticipantAccount(ai,config,()=>runAnalysisFor(ai,localOpts));
+      const outcome=results[ai.slug];if(outcome&&typeof outcome==="object"&&"pending" in outcome)break;
     } catch (e) {
       results[ai.slug] = { error: (e as Error).message };
     }
@@ -148,8 +165,16 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
 
   // Presupuesto mensual estricto.
   const spent = await aiCostForMonth(monthOf(nyDate()));
-  const remaining = Math.min(config.budget.monthly_limit_usd - spent,profile ? profile.monthly_limit_usd-await aiCostForMonth(monthOf(nyDate()),ai.id):Infinity);
-  if (!useMockAgent && remaining <= 0.01) {
+  let remaining = Math.min(config.budget.monthly_limit_usd - spent,profile ? profile.monthly_limit_usd-await aiCostForMonth(monthOf(nyDate()),ai.id):Infinity);
+  const [existing]=await sql()<{id:string;status:string;settings_version:number;prompt_version:string;agent_config:Record<string,unknown>}[]>`
+    select id,status,settings_version,prompt_version,agent_config from agent_runs where participant_id=${ai.id} and trading_date=${opts.tradingDate} and run_type=${opts.runType} and dry_run=${dryRun} and agent_config->>'workflow_version'='2' and (status='running' or (${opts.runType!=="manual"} and status='failed')) order by started_at desc limit 1`;
+  if(existing?.status==="failed")return {runId:existing.id,ok:false,stopReason:"terminal_workflow_failure_no_automatic_resubmit"};
+  if(existing){
+    if(existing.settings_version!==settingsVersion||existing.prompt_version!==PROMPT_VERSION)return {runId:existing.id,pending:true,stopReason:"workflow_configuration_changed_review_required"};
+    remaining=Number(existing.agent_config.budget_at_start);
+    if(!Number.isFinite(remaining)||remaining<=0)throw Error("Invalid persisted workflow budget");
+  }
+  if (!existing && !useMockAgent && remaining <= 0.01) {
     await sql()`insert into agent_runs (experiment_id, participant_id, run_type, trading_date, status, is_mock, dry_run, model_requested, prompt_version, agent_config, settings_version, skip_reason, finished_at)
       values (${exp.id}, ${ai.id}, ${opts.runType}, ${opts.tradingDate}, 'skipped', ${isMock}, ${dryRun}, ${config.model}, ${PROMPT_VERSION}, ${sql().json({})}, ${settingsVersion}, ${`Presupuesto mensual agotado (${spent.toFixed(2)} USD)`}, now())
       on conflict do nothing`;
@@ -161,6 +186,8 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   const weekly = opts.runType === "weekly" || opts.runType === "manual";
   const effort = weekly ? config.reasoning_effort_weekly : config.reasoning_effort_daily;
   const agentConfig = {
+    workflow_version: 2,
+    budget_at_start: remaining,
     reasoning_effort: effort,
     research:config.research,
     max_input_tokens:config.agent.max_input_tokens,
@@ -180,7 +207,7 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   };
 
   // Registro idempotente del análisis (índice único por participante/tipo/día).
-  const ins = await sql()<{ id: string }[]>`
+  const ins = existing ? [{id:existing.id}] : await sql()<{ id: string }[]>`
     insert into agent_runs (experiment_id, participant_id, run_type, trading_date, is_mock, dry_run, model_requested, prompt_version, agent_config, settings_version, data_cutoff)
     values (${exp.id}, ${ai.id}, ${opts.runType}, ${opts.tradingDate}, ${isMock}, ${dryRun}, ${useMockAgent ? "MOCK-rules" : config.model}, ${PROMPT_VERSION},
       ${sql().json(agentConfig)}, ${settingsVersion}, now())
@@ -189,7 +216,7 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   const runId = ins[0].id;
 
   try {
-    return await analyze(runId, exp.id, ai, config, settingsVersion, opts, { dryRun, isMock, useMockAgent, remaining, agentConfig });
+    return await analyze(runId, exp.id, ai, config, settingsVersion, opts, { dryRun, isMock, useMockAgent, remaining, agentConfig, resumed:!!existing });
   } catch (e) {
     await logError("analysis", e, { runId });
     await sql()`update agent_runs set status = 'failed', error = ${(e as Error).message.slice(0, 4000)}, finished_at = now() where id = ${runId}`;
@@ -204,7 +231,7 @@ async function analyze(
   config: ExperimentConfig,
   settingsVersion: number,
   opts: AnalysisOptions,
-  f: { dryRun: boolean; isMock: boolean; useMockAgent: boolean; remaining: number; agentConfig: Record<string, unknown> & { max_tool_calls: number; max_output_tokens: number; candidates: number; reasoning_effort: string } },
+  f: { dryRun: boolean; isMock: boolean; useMockAgent: boolean; remaining: number; resumed:boolean; agentConfig: Record<string, unknown> & { max_tool_calls: number; max_output_tokens: number; candidates: number; reasoning_effort: string } },
 ) {
   const universe = await getLatestUniverse(opts.cutoffDate);
   if (!universe) throw new Error("No universe available at the data cutoff");
@@ -247,9 +274,20 @@ async function analyze(
     previous_decisions: history,
     budget: { remaining_month_usd: Math.round(f.remaining * 100) / 100 },
   };
-  const inputJson = JSON.stringify(snapshot);
-  const inputHash = createHash("sha256").update(inputJson).digest("hex");
-  await sql()`update agent_runs set input_snapshot = ${sql().json(snapshot as never)}, input_hash = ${inputHash} where id = ${runId}`;
+  const journal=workflowJournal(runId);
+  let inputJson=JSON.stringify(snapshot);
+  let toolContext:ToolContext={cutoffDate:opts.cutoffDate,cutoffTs:snapshot.data_cutoff.news_until,participantId:ai.id,screen,names,fundamentals,prices,portfolio:portfolioPublic};
+  const persisted=await journal.get("input");
+  if(persisted){
+    const saved=JSON.parse(persisted) as {inputJson:string;context:Omit<ToolContext,"names"|"fundamentals"|"prices">&{names:[string,string][];fundamentals:Array<[string,ToolContext["fundamentals"] extends Map<string,infer V>?V:never]>;prices:Array<[string,{close:number;date:string}]>}};
+    inputJson=saved.inputJson;
+    toolContext={...saved.context,names:new Map(saved.context.names),fundamentals:new Map(saved.context.fundamentals),prices:new Map(saved.context.prices)};
+    if(toolContext.cutoffDate!==opts.cutoffDate||toolContext.participantId!==ai.id)throw Error("Workflow snapshot identity mismatch");
+  }else{
+    await journal.put("input",JSON.stringify({inputJson,context:{...toolContext,names:[...names],fundamentals:[...fundamentals],prices:[...prices]}}));
+    const inputHash=createHash("sha256").update(inputJson).digest("hex");
+    await sql()`update agent_runs set input_snapshot=${sql().json(snapshot as never)},input_hash=${inputHash} where id=${runId}`;
+  }
 
   const limits = {
     maxPosition: config.risk.max_position_weight,
@@ -274,8 +312,7 @@ async function analyze(
     modelResolved = "MOCK-rules";
     stopReason = "mock";
   } else {
-    const check = await verifyModel(config.model);
-    if (!check.ok) throw new Error(`Modelo '${config.model}' no disponible en la cuenta de OpenAI: ${check.error}`);
+    if(!f.resumed){const check=await verifyModel(config.model);if(!check.ok)throw new Error(`Modelo '${config.model}' no disponible en la cuenta de OpenAI: ${check.error}`);}
     const r = await runInvestmentAgent({
       model: config.model,
       instructions: (hybrid?HYBRID_POLICY+"\n\n":"")+systemPrompt({ runType: opts.runType, isScheduledRebalance: opts.isScheduledRebalance, limits, riskModes:{position:config.risk.position_limit_mode,sector:config.risk.sector_limit_mode,count:config.risk.count_limit_mode}, mandate:profileFor(ai,config)?.risk_profile ? ({"conservative":"Perfil conservador: priorizá preservación de capital, diversificación y menor volatilidad.","moderate":"Perfil moderado: equilibrá crecimiento, diversificación y riesgo de pérdida.","aggressive":"Perfil arriesgado: aceptá mayor volatilidad buscando crecimiento, sin incumplir límites de riesgo."}[profileFor(ai,config)!.risk_profile!] + "\n" + profileFor(ai,config)!.mandate) : profileFor(ai,config)?.mandate }),
@@ -290,7 +327,19 @@ async function analyze(
       pricing: pricingFor(config.model),
       cacheKey: `aal-${ai.id}`,
       committeeReview: (opts.runType === "weekly" || opts.runType === "manual") && env().AI_COMMITTEE_ENABLED === "true",
-      toolContext: { cutoffDate: opts.cutoffDate, cutoffTs: snapshot.data_cutoff.news_until, participantId: ai.id, screen, names, fundamentals, prices, portfolio: portfolioPublic },
+      toolContext,
+      journal,
+      onAccepted:async(id)=>{
+        await sql()`update agent_runs set agent_config=agent_config || ${sql().json({background_response_id:id} as never)}::jsonb where id=${runId} and status='running'`;
+      },
+      beforePaidRequest:async(worstCaseCost)=>{
+        const latest=await getConfig(experimentId);
+        if(latest.version!==settingsVersion||(!f.dryRun&&(latest.config.kill_switch||flags.hardKillSwitch()||!latest.config.agent_enabled)))throw Error("Workflow configuration changed or paused");
+        const total=await aiCostForMonth(monthOf(nyDate()));
+        const profile=profileFor(ai,latest.config);
+        const available=Math.min(latest.config.budget.monthly_limit_usd-total,profile?profile.monthly_limit_usd-await aiCostForMonth(monthOf(nyDate()),ai.id):Infinity);
+        if(worstCaseCost>available)throw Error("Monthly budget insufficient before submission");
+      },
       deadline: opts.deadline,
       onCheckpoint: async (progress) => {
         await sql()`update agent_runs set model_resolved = ${progress.modelResolved},
@@ -326,11 +375,21 @@ async function analyze(
       error = ${error}, finished_at = now()
     where id = ${runId}`;
 
+  if(!analysis&&stopReason.startsWith("background_pending:")){
+    await sql()`update agent_runs set error=${stopReason},agent_config=agent_config || ${sql().json({workflow_pending:true} as never)}::jsonb where id=${runId} and status='running'`;
+    return {runId,pending:true,stopReason};
+  }
   if (!analysis) {
     await runUpdate("failed", `Análisis inválido o incompleto: ${stopReason}`);
     return { runId, ok: false, stopReason, validationErrors };
   }
 
+  if(opts.deadline&&Date.now()+90_000>=opts.deadline){
+    await sql()`update agent_runs set error='background_pending:finalization' where id=${runId} and status='running'`;
+    return {runId,pending:true,stopReason:"background_pending:finalization"};
+  }
+  if(!f.dryRun&&nyDate()!==opts.tradingDate){await runUpdate("failed","Workflow finished outside its original trading date");return {runId,ok:false,stopReason:"stale_trading_date"};}
+  if(f.resumed&&fingerprintPortfolio(toolContext.portfolio)!==fingerprintPortfolio(portfolioPublic)){await runUpdate("failed","Portfolio changed while workflow was pending");return {runId,ok:false,stopReason:"portfolio_changed"};}
   if(hybrid&&analysis.decisions.some(d=>d.action==="buy"&&!technical?.[d.symbol.toUpperCase()])){await runUpdate("failed","Compra híbrida sin evidencia técnica al corte");return {runId,ok:false,stopReason:"missing_technical_evidence"};}
   let effectiveRisk:ReturnType<typeof resolveRisk>;
   try { effectiveRisk=resolveRisk(config.risk,analysis.risk_policy,universe.members.length); }
