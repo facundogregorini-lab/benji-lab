@@ -32,15 +32,15 @@ async function fail(t:Task,e:unknown){
   await sql()`update training_history_tasks set status='unavailable',attempts=attempts+1,error='SEC companyfacts HTTP 404; no XBRL data returned; not imputed',updated_at=now() where chunk_key=${t.chunk_key} and dataset in (${SEC},'sp500_sec_first_frame_v1') and status<>'completed'`;return;
  }
  await sql()`update training_history_tasks set status='failed',attempts=attempts+1,error=${String(e).slice(0,500)},updated_at=now() where dataset=${t.dataset} and chunk_key=${t.chunk_key}`;}
-async function prices(symbols:string[],start:string,end:string,adjustment:"all"|"raw"){
- const rows:{symbol:string;date:string;open:number;close:number;volume:number}[]=[];
+async function prices(symbols:string[],start:string,end:string,adjustment:"all"|"raw",full=false){
+ const rows:{symbol:string;date:string;open:number;close:number;volume:number;high?:number;low?:number;vwap?:number|null}[]=[];
  const seen=new Set<string>();let token:string|undefined;
  const rejected:{symbol:string;date:string;reason:string}[]=[];
  for(let i=0;i<50;i++){
   const data=await alpacaData<{bars:Record<string,Bar[]>|null;next_page_token:string|null}>("/v2/stocks/bars",{symbols:symbols.join(","),timeframe:"1Day",start:start+"T00:00:00Z",end:end+"T23:59:00Z",adjustment,feed:"sip",asof:"-",limit:10000,page_token:token});
   for(const [symbol,bars] of Object.entries(data.bars??{})){
    if(!symbols.includes(symbol))throw Error("Unexpected symbol");
-   for(const b of bars){const date=barDate(b);if(date<start||date>end)continue;if(![b.o,b.h,b.l,b.c,b.v].every(Number.isFinite)||b.l<=0||b.h<Math.max(b.o,b.c,b.l)||b.l>Math.min(b.o,b.c)||b.v<0){rejected.push({symbol,date,reason:"Invalid OHLCV"});continue;}rows.push({symbol,date,open:b.o,close:b.c,volume:b.v});}
+   for(const b of bars){const date=barDate(b);if(date<start||date>end)continue;if(![b.o,b.h,b.l,b.c,b.v].every(Number.isFinite)||b.l<=0||b.h<Math.max(b.o,b.c,b.l)||b.l>Math.min(b.o,b.c)||b.v<0){rejected.push({symbol,date,reason:"Invalid OHLCV"});continue;}rows.push({symbol,date,open:b.o,close:b.c,volume:b.v,...(full?{high:b.h,low:b.l,vwap:Number.isFinite(b.vw)&&b.vw!>0?b.vw:null}:{})});}
   }
   if(!data.next_page_token){const unique=new Map(rows.map(b=>[b.symbol+"|"+b.date,b]));return {rows:[...unique.values()],rejected};}
   if(seen.has(data.next_page_token))throw Error("Repeated provider page token");seen.add(data.next_page_token);token=data.next_page_token;
@@ -102,5 +102,31 @@ export async function runUniverseHistory(maxPrice=6,maxSec=10){
   }
   const progress=await sql()`select dataset,status,count(*)::int as chunks from training_history_tasks where dataset in (${PRICE},${SEC}) group by dataset,status order by dataset,status`;
   results.progress=progress;results.historicalSymbols=universe.length;results.currentIdentityCandidates=mapped.length;return {status:"finished",results,aiCostUsd:0};
+ }finally{await sql()`update data_cache set expires_at=now() where key='lock:training-lab' and value->>'token'=${token}`;}
+}
+
+/** Separate archive: never change the frozen baseline. No inferred VWAP or missing bars. */
+export async function runFullOhlcHistory(maxPrice=32){
+ const dataset="sp500_ohlcvw_10y_v1";
+ if(!Number.isInteger(maxPrice)||maxPrice<1||maxPrice>96)throw Error("Invalid batch limit");
+ if(!await ready())return {status:"skipped"};
+ const token=randomUUID(),lock=await sql()`insert into data_cache(key,value,source,expires_at) values('lock:training-lab',${sql().json({token})},'training-lock',now()+interval '10 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
+ if(!lock.length)return {status:"skipped"};
+ try{
+  await seed(dataset,priceKeys());
+  const tasks=await sql()<Task[]>`select dataset,chunk_key from training_history_tasks where dataset=${dataset} and status<>'completed' and attempts<3 order by attempts,chunk_key limit ${maxPrice}`;
+  const startTime=Date.now();
+  for(let i=0;i<tasks.length;i+=4){
+   if(Date.now()-startTime>170000||!await ready())break;
+   await Promise.all(tasks.slice(i,i+4).map(async t=>{try{
+    const [year,index]=t.chunk_key.split(":"),symbols=universe.slice(Number(index)*25,Number(index)*25+25),start=year+"-01-01",end=year==="2026"?END:year+"-12-31";
+    const a=await prices(symbols,start,end,"all",true);
+    // Retain original vendor fields; record missing VWAP without replacement.
+    const missingVwap=a.rows.filter(b=>b.vwap===null).length;
+    await save(t,{symbols,start,end,bars:a.rows,rejected:a.rejected,missingVwap,asof:"-"},a.rows.length,"Alpaca SIP adjusted full OHLCV and reported VWAP");
+   }catch(e){await fail(t,e);}}));
+  }
+  const progress=await sql()`select status,count(*)::int chunks from training_history_tasks where dataset=${dataset} group by status`;
+  return {status:"finished",progress,aiCostUsd:0};
  }finally{await sql()`update data_cache set expires_at=now() where key='lock:training-lab' and value->>'token'=${token}`;}
 }
