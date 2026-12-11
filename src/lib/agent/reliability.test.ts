@@ -12,7 +12,8 @@ describe("provider reliability", () => {
     expect(retryable({status:400},"count")).toBe(false);
   });
   it("reserves time for persistence and caps calls", () => {
-    expect(requestTimeout(1_000_000,0)).toBe(240_000);
+    expect(requestTimeout(1_000_000,0)).toBe(480_000);
+    expect(requestTimeout(1_000_000,0,"count")).toBe(60_000);
     expect(requestTimeout(50_000,0)).toBe(20_000);
     expect(() => requestTimeout(34_999,0)).toThrow("deadline");
   });
