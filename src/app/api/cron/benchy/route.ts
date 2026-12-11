@@ -2,6 +2,7 @@ import {timingSafeEqual} from "node:crypto";
 import {NextResponse} from "next/server";
 import {env} from "@/lib/env";
 import {runBenchy} from "@/lib/audit/benchy";
+import {advanceResearch} from "@/lib/experiment/research-cycle";
 import {getBenchySettings,isBenchyDue,localScheduleParts} from "@/lib/experiment/benchy-schedule";
 import {sql} from "@/lib/db";
 import {nyParts,addDays} from "@/lib/calendar/time";
@@ -22,6 +23,8 @@ export async function GET(req:Request){
   // Scheduled production processes have priority; the objective snapshot is still stored.
   const h=now.getUTCHours(),m=now.getUTCMinutes(),weekday=now.getUTCDay();
   const collision=weekday>=1&&weekday<=5&&((m<5&&[11,12,15,17,22].includes(h))||(h===12&&m>=30&&m<35));
-  return NextResponse.json({ok:true,result:await runBenchy(local.date,{evidenceDate:last.d,deferPaid:collision})});
+  const result=await runBenchy(local.date,{evidenceDate:last.d,deferPaid:collision});
+  const research=await advanceResearch(now).catch(()=>({error:"Research progression failed"}));
+  return NextResponse.json({ok:true,result,research});
  }catch(e){return NextResponse.json({ok:false,error:(e as Error).message},{status:500});}
 }
