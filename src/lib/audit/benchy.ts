@@ -23,6 +23,7 @@ import {pairedTechnicalEvidence} from "./paired-technical";
 import {durableResponse,WorkflowPending} from "@/lib/agent/background";
 import {workflowJournal} from "@/lib/agent/workflow-journal";
 import {providerRequest} from "@/lib/agent/reliability";
+import {withBudgetAdmission} from "@/lib/agent/budget-reservation";
 const MODEL="gpt-6.2-astra";
 export const RUBRIC=[
  {id:"information",label:"Calidad y vigencia de información",weight:25},
@@ -141,7 +142,7 @@ export async function runBenchy(date=nyDate(),options:{evidenceDate?:string;defe
  if(!saved&&Math.min(settings.benchy_set_budget_usd,evidence.setBudgetUsd)<=0)return partial("Modo objetivo: presupuesto IA por set USD 0");
  const [busy]=await sql()<{busy:boolean}[]>`select exists(select 1 from data_cache where key like 'lock:%' and expires_at>now()) or exists(select 1 from job_runs where status='running' and started_at>now()-interval '20 minutes') or exists(select 1 from agent_runs where status='running' and agent_config->>'workflow_version'='2') as busy`;
  if((!saved||!existing?.model)&&(options.deferPaid||busy?.busy))return {id,status:"pending",reason:"Controles guardados; prioridad operativa antes de reservar IA"};
- const lock=await sql()`insert into data_cache(key,value,source,expires_at) values ('lock:agent-analysis',${sql().json({token})},'analysis-lock',now()+interval '15 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
+ const lock=await sql()`insert into data_cache(key,value,source,expires_at) values ('lock:agent-execution:benchy',${sql().json({token})},'analysis-lock',now()+interval '15 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
  if(!lock.length)return {id,status:"pending",reason:"Motor IA ocupado; controles objetivos disponibles."};
  try{
   const [claim]=await sql()<{status:string;model:string|null;cost_usd:number}[]>`select status,model,cost_usd::float8 from benchy_audits where id=${id}`;
@@ -172,7 +173,18 @@ export async function runBenchy(date=nyDate(),options:{evidenceDate?:string;defe
   const payload={model:MODEL,instructions:request.instructions,input:request.input,text,reasoning:{effort:"max" as const},max_output_tokens:request.maxOutput,store:true,background:true};
   const resp=await durableResponse(journal,"audit",payload,deadline,{
    create:timeout=>client.responses.create(payload,{timeout}),retrieve:(id,timeout)=>client.responses.retrieve(id,{},{timeout}),
-   beforeSubmit:async()=>{if(claim.model!==null)throw Error("Reserved audit without accepted response; reconciliation required");if(reserve>cap)throw Error("Budget changed before submission");const [pending]=await sql()`select 1 from agent_runs where status='running' and agent_config->>'workflow_version'='2' limit 1`;if(pending)throw new WorkflowPending("audit_budget_wait");await sql()`update benchy_audits set cost_usd=${reserve},model=${MODEL} where id=${id} and status='running' and model is null`;},
+   beforeSubmit:()=>withBudgetAdmission(async()=>{
+    if(claim.model!==null)throw Error("Reserved audit without accepted response; reconciliation required");
+    const fresh=await getBenchySettings();const experiment=await getCurrentExperiment();
+    if(!fresh.benchy_enabled||!experiment)throw Error("Benji disabled");
+    const {config:latest}=await getConfig(experiment.id);
+    const [used]=await sql()<{n:number}[]>`select coalesce(sum(cost_usd),0)::float8 n from benchy_audits where to_char(audit_date,'YYYY-MM')=${month}`;
+    const latestCap=availableSetBudget([fresh.benchy_set_budget_usd,evidence.setBudgetUsd,Number(fresh.benchy_monthly_budget_usd??0)-Number(used?.n??0),latest.budget.monthly_limit_usd-await aiCostForMonth(month)-Number(lab?.n??0),latest.budget.max_run_cost_usd]);
+    if(reserve>latestCap)throw new WorkflowPending("audit_budget_wait");
+    const [pending]=await sql()`select 1 from agent_runs where status='running' and agent_config->>'workflow_version'='2' limit 1`;
+    if(pending)throw new WorkflowPending("audit_budget_wait");
+    await sql()`update benchy_audits set cost_usd=${reserve},model=${MODEL} where id=${id} and status='running' and model is null`;
+   }),
    onAccepted:async()=>{await sql()`update benchy_audits set error='background_pending:audit' where id=${id}`;}
   });
   const u=resp.usage,cost=u?costUsd({input_tokens:u.input_tokens??0,cached_tokens:u.input_tokens_details?.cached_tokens??0,cache_write_tokens:u.input_tokens_details?.cache_write_tokens??0,output_tokens:u.output_tokens??0,reasoning_tokens:u.output_tokens_details?.reasoning_tokens??0},pricing):reserve;
@@ -185,5 +197,5 @@ export async function runBenchy(date=nyDate(),options:{evidenceDate?:string;defe
   const research=await registerResearchCandidate(id,parsed.candidate).catch(()=>({registered:false,reason:"Registro pendiente de reconciliación"}));
   return {id,status:"completed",cost,research};
  }catch(e){if(e instanceof WorkflowPending){await sql()`update benchy_audits set error=${e.message} where id=${id} and status='running'`;return {id,status:"pending",reason:e.message};}return partial("Revisión IA no completada: "+(e as Error).message.slice(0,180));}
- finally{await sql()`update data_cache set expires_at=now() where key='lock:agent-analysis' and value->>'token'=${token}`;}
+ finally{await sql()`update data_cache set expires_at=now() where key='lock:agent-execution:benchy' and value->>'token'=${token}`;}
 }
