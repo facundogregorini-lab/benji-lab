@@ -37,14 +37,14 @@ async function withLock<T>(job: JobName, key: string, ctx: JobContext, fn: () =>
   const ins = await sql()<{ id: number }[]>`
     insert into job_runs (job, run_key, trigger) values (${job}, ${key}, ${ctx.trigger})
     on conflict (job, run_key) do update set status = 'running', started_at = now(), error = null, trigger = excluded.trigger
-      where job_runs.status = 'failed' or (job_runs.status = 'running' and job_runs.started_at < now() - interval '15 minutes')
+      where job_runs.status = 'failed' or (${job}='analyze' and job_runs.status='skipped') or (job_runs.status = 'running' and job_runs.started_at < now() - interval '15 minutes')
         or (${ctx.force} and job_runs.status <> 'running')
     returning id`;
   if (!ins[0]) return { skipped: `Ya ejecutado (${job} ${key})` };
   const id = ins[0].id;
   try {
     const details = await fn();
-    const status = details && typeof details === "object" && "skipped" in (details as object) ? "skipped" : "succeeded";
+    const status = details && typeof details === "object" && ("skipped" in (details as object) || Object.values(details).some(v=>v&&typeof v==="object"&&"pending" in v)) ? "skipped" : "succeeded";
     await sql()`update job_runs set status = ${status}, finished_at = now(), details = ${sql().json((details ?? null) as never)} where id = ${id}`;
     return details;
   } catch (e) {
@@ -89,6 +89,7 @@ export async function runJob(job: JobName, ctx: JobContext) {
       });
 
     case "analyze": {
+      if(!ctx.force&&info&&nyMinutes()>parseHHMM(info.close)-60)return {skipped:"Fuera de ventana de análisis"};
       // Requiere datos del día: si `prepare` no terminó, no se bloquea el día (reintentable).
       const prep = await sql()<{ status: string }[]>`select status from job_runs where job = 'prepare' and run_key = ${ctx.today}`;
       if (!ctx.force && prep[0]?.status !== "succeeded") return { skipped: `prepare no finalizó hoy (${prep[0]?.status ?? "sin ejecutar"})` };
