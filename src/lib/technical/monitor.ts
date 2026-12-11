@@ -11,6 +11,10 @@ import {syncTechnicalPaper} from "./paper";
 import type {Bar} from "./indicators";
 import {pricingFor} from "@/lib/experiment/analysis";
 import {costUsd,worstCaseCallCost} from "@/lib/agent/pricing";
+import {withAgentExecution,withBudgetAdmission} from "@/lib/agent/budget-reservation";
+import {durableResponse,WorkflowPending,fingerprint} from "@/lib/agent/background";
+import {workflowJournal} from "@/lib/agent/workflow-journal";
+import {providerRequest,failureCode} from "@/lib/agent/reliability";
 import {indicators,technicalSignal,backtest,type Frequency} from "./indicators";
 import {technicalHistory,dailyHistory,technicalWindow} from "./data";
 export type TechnicalSettings={id:string;name:string;frequency:Frequency;monitoring_enabled:boolean;ai_enabled:boolean;monthly_limit_usd:string|number;max_run_usd:string|number;mandate:string;risk_profile:string;max_exposure:string|number;model:string|null;reasoning_effort:"low"|"medium"|"high"|"xhigh"|"max"|null};
@@ -18,54 +22,108 @@ export async function technicalAgents(){return sql()<TechnicalSettings[]>`select
 export async function technicalSettings(id="john"){const [s]=await sql()<TechnicalSettings[]>`select id,name,frequency,monitoring_enabled,ai_enabled,monthly_limit_usd,max_run_usd,mandate,risk_profile,max_exposure,model,reasoning_effort from public.technical_agents where id=${id}`;if(!s)throw Error("Agente técnico no encontrado");return s;}
 const outputSchema=z.object({action:z.enum(["buy","sell","hold"]),conviction:z.number().min(0).max(1),rationale:z.string().min(1).max(3000),invalidation:z.string().min(1).max(1000)});
 const responseSchema={type:"object",additionalProperties:false,required:["action","conviction","rationale","invalidation"],properties:{action:{type:"string",enum:["buy","sell","hold"]},conviction:{type:"number"},rationale:{type:"string"},invalidation:{type:"string"}}};
-async function review(id:string,s:TechnicalSettings,payload:object,signal:string){
- // Shared with the existing fundamental analysis lock. On unknown billing outcomes retain the reservation.
- const token=randomUUID();
- const lock=await sql()`insert into data_cache(key,value,source,expires_at) values ('lock:agent-analysis',${sql().json({token})},'analysis-lock',now()+interval '15 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
- if(!lock.length){await sql()`update technical_runs set ai_status='busy' where id=${id}`;return;}
- try{
-  const current=await technicalSettings(s.id);const exp=await getCurrentExperiment();
-  if(!exp||exp.status!=="active"||!flags.hasOpenAI()||!current.ai_enabled||!current.monitoring_enabled||current.frequency!==s.frequency){await sql()`update technical_runs set ai_status='disabled' where id=${id}`;return;}
-  const {config}=await getConfig(exp.id);
-  if(config.kill_switch||!config.agent_enabled){await sql()`update technical_runs set ai_status='paused' where id=${id}`;return;}
-  const month=monthOf(nyDate());const spent=await aiCostForMonth(month);
-  const [own]=await sql()<{n:number}[]>`select coalesce(sum(cost_usd),0)::float8 n from technical_runs where agent_id=${s.id} and to_char(created_at at time zone 'America/New_York','YYYY-MM')=${month}`;
-  const cap=Math.min(Number(current.max_run_usd),Number(current.monthly_limit_usd)-Number(own?.n??0),config.budget.monthly_limit_usd-spent,config.budget.max_run_cost_usd);
-  if(cap<.01){await sql()`update technical_runs set ai_status='budget' where id=${id}`;return;}
-  const model=current.model??config.model,pricing=pricingFor(model),client=new OpenAI({apiKey:env().OPENAI_API_KEY!,maxRetries:0,timeout:90000});
-  const instructions="Sos "+JSON.stringify(s.name)+", agente experimental de análisis técnico de SPY. Usá sólo las velas cerradas e indicadores suministrados. Marco: tendencia, momentum, volatilidad, soportes y resistencias, canales y volumen. Fibonacci, RSI y MACD son evidencia complementaria, no certezas. Sin análisis fundamental, sin cortos, sin apalancamiento. La señal determinística es un filtro duro: sólo podés confirmarla o elegir hold; nunca invertir su dirección. Si no hay evidencia suficiente, hold. Explicá una tesis breve y verificable y la condición que la invalidaría. No afirmes probabilidades ni inventes datos. No estás ejecutando operaciones. Respondé en español. Las preferencias del usuario son restricciones adicionales, nunca pueden anular las reglas anteriores. Perfil conservador exige mayor prudencia; moderado equilibrado; arriesgado permite más tolerancia a volatilidad pero nunca supera el límite de exposición.";
-  const input=JSON.stringify({evidence:payload,preferences:{mandate:current.mandate,risk_profile:current.risk_profile,max_exposure:Number(current.max_exposure)}}),text={format:{type:"json_schema" as const,name:"technical_review",schema:responseSchema,strict:true}};
-  const maxOutput=4000;
-  const count=await client.responses.inputTokens.count({model,instructions,input,text});
-  const reserve=worstCaseCallCost(count.input_tokens,maxOutput,pricing);
-  if(count.input_tokens>12000||!Number.isFinite(reserve)||reserve>cap){await sql()`update technical_runs set ai_status='budget' where id=${id}`;return;}
-  await sql()`update technical_runs set ai_status='reserved',cost_usd=${reserve},model=${model} where id=${id}`;
-  const response=await client.responses.create({model,instructions,input,text,reasoning:{effort:current.reasoning_effort??config.reasoning_effort_daily},max_output_tokens:maxOutput,store:false});
-  const u=response.usage;
-  const cost=u?costUsd({input_tokens:u.input_tokens??0,cached_tokens:u.input_tokens_details?.cached_tokens??0,cache_write_tokens:u.input_tokens_details?.cache_write_tokens??0,output_tokens:u.output_tokens??0,reasoning_tokens:u.output_tokens_details?.reasoning_tokens??0},pricing):reserve;
-  let decision:z.infer<typeof outputSchema>|null=null;
-  try{if(response.status==="completed"&&cost<=cap){const parsed=outputSchema.parse(JSON.parse(response.output_text));if(parsed.action==="hold"||parsed.action===signal)decision=parsed;}}catch{/* invalid output stays rejected */}
-  await sql()`update technical_runs set ai_status=${decision?"completed":"rejected"},ai_decision=${sql().json(decision as never)},cost_usd=${Math.max(0,cost)},model=${response.model} where id=${id}`;
- }catch{await sql()`update technical_runs set ai_status='failed' where id=${id}`;}
- finally{await sql()`update data_cache set expires_at=now() where key='lock:agent-analysis' and value->>'token'=${token}`;}
+async function review(id:string,s:TechnicalSettings,payload:object,signal:string,deadline=Date.now()+420_000){
+ return withAgentExecution("technical:"+s.id,async()=>{
+  const journal=workflowJournal("technical-"+id);
+  const [row]=await sql()<{ai_status:string;bar_end:string;cost_usd:number;model:string|null}[]>`select ai_status,bar_end::text,cost_usd::float8,model from technical_runs where id=${id}`;
+  if(!row||!["pending","busy","reserved"].includes(row.ai_status))return {skipped:"review already settled"};
+  const stored=await journal.get("request");
+  type Saved={model:string;instructions:string;input:string;effort:"low"|"medium"|"high"|"xhigh"|"max";maxOutput:number;reserve:number;cap:number;exposure:number;policyHash:string};
+  let saved=stored?JSON.parse(stored) as Saved:null;
+  const setStatus=async(status:string)=>{await sql()`update technical_runs set ai_status=${status} where id=${id}`;return {status};};
+  if(row.ai_status==="reserved"&&!saved)return {status:"reserved",reason:"legacy reservation requires reconciliation"};
+  const current=await technicalSettings(s.id),exp=await getCurrentExperiment();
+  const policyHash=fingerprint({frequency:current.frequency,mandate:current.mandate,risk:current.risk_profile,exposure:Number(current.max_exposure),model:current.model,effort:current.reasoning_effort});
+  const latestWindow=async()=>{
+   const now=new Date(),window=await technicalWindow(s.frequency,now);
+   if(window&&Date.parse(window.barEnd)===Date.parse(row.bar_end))return true;
+   // The initial previous-close bootstrap is allowed only before a newer daily close.
+   return !!(payload as {bootstrap?:boolean}).bootstrap&&s.frequency==="daily"&&Date.now()-Date.parse(row.bar_end)<36*3600000&&!window;
+  };
+  const currentConfig=exp?await getConfig(exp.id):null;
+  const allowed=()=>!!exp&&exp.status==="active"&&flags.hasOpenAI()&&current.ai_enabled&&current.monitoring_enabled&&current.frequency===s.frequency&&!!currentConfig&&!flags.hardKillSwitch()&&!currentConfig.config.kill_switch&&currentConfig.config.agent_enabled;
+  if(row.ai_status!=="reserved"&&(!allowed()||!await latestWindow()))return setStatus(allowed()?"expired":"disabled");
+  if(!currentConfig)return {status:"reserved",reason:"experiment unavailable"};
+  const config=currentConfig.config,month=monthOf(nyDate());
+  const client=new OpenAI({apiKey:env().OPENAI_API_KEY!,maxRetries:0,timeout:90000});
+  const text={format:{type:"json_schema" as const,name:"technical_review",schema:responseSchema,strict:true}};
+  const available=async()=>{
+   const fresh=await technicalSettings(s.id),latest=await getConfig(exp!.id);
+   if(!fresh.ai_enabled||!fresh.monitoring_enabled||flags.hardKillSwitch()||latest.config.kill_switch||!latest.config.agent_enabled||fresh.frequency!==s.frequency)throw Error("Technical policy paused");
+   const spent=await aiCostForMonth(month);
+   const [own]=await sql()<{n:number}[]>`select coalesce(sum(cost_usd),0)::float8 n from technical_runs where agent_id=${s.id} and to_char(created_at at time zone 'America/New_York','YYYY-MM')=${month}`;
+   return Math.min(Number(fresh.max_run_usd),Number(fresh.monthly_limit_usd)-Number(own?.n??0),latest.config.budget.monthly_limit_usd-spent,latest.config.budget.max_run_cost_usd);
+  };
+  try{
+   if(!saved){
+    const model=current.model??config.model,pricing=pricingFor(model),maxOutput=4000;
+    const instructions="Sos "+JSON.stringify(s.name)+", agente experimental de análisis técnico de SPY. Usá sólo las velas cerradas e indicadores suministrados. Marco: tendencia, momentum, volatilidad, soportes y resistencias, canales y volumen. Fibonacci, RSI y MACD son evidencia complementaria, no certezas. Sin análisis fundamental, sin cortos, sin apalancamiento. La señal determinística es un filtro duro: sólo podés confirmarla o elegir hold; nunca invertir su dirección. Si no hay evidencia suficiente, hold. Explicá una tesis breve y verificable y la condición que la invalidaría. No afirmes probabilidades ni inventes datos. No estás ejecutando operaciones. Respondé en español. Las preferencias del usuario son restricciones adicionales, nunca pueden anular las reglas anteriores. Perfil conservador exige mayor prudencia; moderado equilibrado; arriesgado permite más tolerancia a volatilidad pero nunca supera el límite de exposición.";
+    const input=JSON.stringify({evidence:payload,preferences:{mandate:current.mandate,risk_profile:current.risk_profile,max_exposure:Number(current.max_exposure)}});
+    const count=await providerRequest("count",deadline,timeout=>client.responses.inputTokens.count({model,instructions,input,text},{timeout}));
+    const reserve=worstCaseCallCost(count.input_tokens,maxOutput,pricing),cap=await available();
+    if(count.input_tokens>12000||!Number.isFinite(reserve)||reserve>cap||cap<.01)return setStatus("budget");
+    saved={model,instructions,input,effort:current.reasoning_effort??config.reasoning_effort_daily,maxOutput,reserve,cap,exposure:Number(current.max_exposure),policyHash};
+    await journal.put("request",JSON.stringify(saved));
+   }
+   const request=saved;
+   const pricing=pricingFor(request.model);
+   const params={model:request.model,instructions:request.instructions,input:request.input,text,reasoning:{effort:request.effort},max_output_tokens:request.maxOutput,store:true,background:true};
+   const response=await durableResponse(journal,"review",params,deadline,{
+    create:timeout=>client.responses.create(params,{timeout}),retrieve:(responseId,timeout)=>client.responses.retrieve(responseId,{},{timeout}),
+    beforeSubmit:()=>withBudgetAdmission(async()=>{
+     const [claim]=await sql()<{ai_status:string}[]>`select ai_status from technical_runs where id=${id}`;
+     if(!claim||!["pending","busy"].includes(claim.ai_status))throw Error("Prior technical submission requires reconciliation");
+     if(policyHash!==request.policyHash||!await latestWindow())throw Error("Technical decision expired or policy changed");
+     if(request.reserve>await available())throw new WorkflowPending("technical_budget_wait");
+     await sql()`update technical_runs set ai_status='reserved',cost_usd=${request.reserve},model=${request.model} where id=${id}`;
+    }),
+   });
+   const u=response.usage;
+   const cost=u?costUsd({input_tokens:u.input_tokens??0,cached_tokens:u.input_tokens_details?.cached_tokens??0,cache_write_tokens:u.input_tokens_details?.cache_write_tokens??0,output_tokens:u.output_tokens??0,reasoning_tokens:u.output_tokens_details?.reasoning_tokens??0},pricing):request.reserve;
+   let decision:z.infer<typeof outputSchema>|null=null;
+   try{if(response.status==="completed"&&cost<=request.cap){const parsed=outputSchema.parse(JSON.parse(response.output_text));if(parsed.action==="hold"||parsed.action===signal)decision=parsed;}}catch{/* invalid output */}
+   const fresh=await technicalSettings(s.id),latest=await getConfig(exp!.id);
+   const freshHash=fingerprint({frequency:fresh.frequency,mandate:fresh.mandate,risk:fresh.risk_profile,exposure:Number(fresh.max_exposure),model:fresh.model,effort:fresh.reasoning_effort});
+   const valid=allowed()&&fresh.monitoring_enabled&&fresh.ai_enabled&&!latest.config.kill_switch&&!flags.hardKillSwitch()&&latest.config.agent_enabled&&freshHash===request.policyHash&&await latestWindow();
+   const status=decision?(valid?"completed":"expired"):"rejected";
+   await sql()`update technical_runs set ai_status=${status},ai_decision=${sql().json((decision?{...decision,reviewed_at:new Date().toISOString(),max_exposure:request.exposure,audit_protocol:"paired-v1"}:null) as never)},cost_usd=${Math.max(0,cost)},model=${response.model} where id=${id}`;
+   return {status};
+  }catch(e){
+   if(e instanceof WorkflowPending)return {pending:true,stopReason:e.message};
+   await logError("technical.review",Error(failureCode(e)),{runId:id,agentId:s.id});
+   return setStatus("failed");
+  }
+ });
 }
-export async function monitorJohn(now=new Date(),s?:TechnicalSettings){
+export async function monitorJohn(now=new Date(),s?:TechnicalSettings,deadline=Date.now()+420_000){
  s??=await technicalSettings();
  if(!s.monitoring_enabled)return {skipped:"John pausado"};
  const exp=await getCurrentExperiment();if(!exp||exp.status!=="active")return {skipped:"Experimento no activo"};
  const {config}=await getConfig(exp.id);if(config.kill_switch)return {skipped:"kill switch"};
- const window=await technicalWindow(s.frequency,now);if(!window)return {skipped:"Fuera de ventana de velas completas"};
- const exists=await sql()`select 1 from technical_runs where agent_id=${s.id} and frequency=${s.frequency} and bar_end=${window.barEnd}`;if(exists.length)return {skipped:"Vela ya registrada"};
- const history=await technicalHistory(s.frequency,now);if(!history)return {skipped:"Sin vela completa nueva en sesión"};
- const features=indicators(history.bars),structural=indicators(history.daily);
- const signal=technicalSignal(features,structural);
- const payload={version:"john-v1.0",symbol:"SPY",frequency:s.frequency,barEnd:history.barEnd,feed:history.feed,features,structural,recent:history.bars.slice(-40),policy:{mandate:s.mandate,risk_profile:s.risk_profile,max_exposure:Number(s.max_exposure),model:s.model,effort:s.reasoning_effort},signal};
- const prior=await sql()<{signal:string}[]>`select signal from technical_runs where agent_id=${s.id} and frequency=${s.frequency} and bar_end<${history.barEnd} order by bar_end desc limit 1`;
- const event=s.frequency==="hourly"||window.isFinal||(signal!=="hold"&&signal!==prior[0]?.signal);
- const [row]=await sql()<{id:string}[]>`insert into technical_runs(agent_id,frequency,bar_end,indicators,signal,ai_status) values(${s.id},${s.frequency},${history.barEnd},${sql().json(payload as never)},${signal},${s.ai_enabled&&event?"pending":"not_requested"}) on conflict(agent_id,frequency,bar_end) do nothing returning id`;
- if(!row)return {skipped:"Vela ya registrada"};
- if(s.ai_enabled&&event)await review(row.id,s,payload,signal);
- return {id:row.id,signal,barEnd:history.barEnd,aiRequested:s.ai_enabled&&event,mode:"internal_paper"};
+ const window=await technicalWindow(s.frequency,now);
+ let created:{id:string;signal:string;barEnd:string;aiRequested:boolean;mode:string}|null=null;
+ let skipped=window?"Vela ya registrada":"Fuera de ventana de velas completas";
+ // Capture every eligible new candle before servicing the review queue.
+ if(window){
+  const exists=await sql()`select 1 from technical_runs where agent_id=${s.id} and frequency=${s.frequency} and bar_end=${window.barEnd}`;
+  if(!exists.length){
+   const history=await technicalHistory(s.frequency,now);
+   if(history){
+    const features=indicators(history.bars),structural=indicators(history.daily),signal=technicalSignal(features,structural);
+    const payload={version:"john-v1.0",symbol:"SPY",frequency:s.frequency,barEnd:history.barEnd,feed:history.feed,features,structural,recent:history.bars.slice(-40),policy:{mandate:s.mandate,risk_profile:s.risk_profile,max_exposure:Number(s.max_exposure),model:s.model,effort:s.reasoning_effort},signal};
+    const prior=await sql()<{signal:string}[]>`select signal from technical_runs where agent_id=${s.id} and frequency=${s.frequency} and bar_end<${history.barEnd} order by bar_end desc limit 1`;
+    const event=s.frequency==="hourly"||window.isFinal||(signal!=="hold"&&signal!==prior[0]?.signal);
+    const [row]=await sql()<{id:string}[]>`insert into technical_runs(agent_id,frequency,bar_end,indicators,signal,ai_status) values(${s.id},${s.frequency},${history.barEnd},${sql().json(payload as never)},${signal},${s.ai_enabled&&event?"pending":"not_requested"}) on conflict(agent_id,frequency,bar_end) do nothing returning id`;
+    if(row)created={id:row.id,signal,barEnd:history.barEnd,aiRequested:s.ai_enabled&&event,mode:"internal_paper"};
+   }else skipped="Sin vela completa nueva en sesión";
+  }
+ }
+ const [unfinished]=await sql()<{id:string;indicators:object;signal:string;bar_end:string}[]>`select id,indicators,signal,bar_end::text from technical_runs where agent_id=${s.id} and frequency=${s.frequency} and ai_status in ('pending','busy','reserved') order by case ai_status when 'reserved' then 0 else 1 end,bar_end desc limit 1`;
+ if(unfinished){
+  const resumed=await review(unfinished.id,s,unfinished.indicators,unfinished.signal,deadline);
+  return {...(created??{id:unfinished.id,barEnd:unfinished.bar_end}),review:resumed,reviewId:unfinished.id};
+ }
+ return created??{skipped};
 }
 export async function runJohnBacktest(){
  const bars=await dailyHistory("2016-01-01",new Date(Date.now()-16*60000));
@@ -108,11 +166,10 @@ export async function runTechnicalCycle(now=new Date()){
  try{
   const paper=await paperStep("paper_before",now);
   const results:Record<string,unknown>={};
-  for(const s of await technicalAgents()){
-   if(!s.monitoring_enabled)continue;
-   try{const bootstrap=await bootstrapJohn(now,s);const analysis=await monitorJohn(now,s);const detail={bootstrap,analysis};results[s.id]=detail;await cycleEvent(token,"analysis",s.id,detail,bootstrap||!("skipped" in analysis)?"ok":"skipped");}
+  await Promise.all((await technicalAgents()).filter(s=>s.monitoring_enabled).map(async s=>{
+   try{const bootstrap=await bootstrapJohn(now,s);const analysis=await monitorJohn(now,s,now.getTime()+420_000);const detail={bootstrap,analysis};results[s.id]=detail;await cycleEvent(token,"analysis",s.id,detail,bootstrap||!("skipped" in analysis)?"ok":"skipped");}
    catch(e){const detail={error:"Technical analysis failed"};results[s.id]=detail;try{await logError("technical.analysis",e,{cycleId:token,agentId:s.id});}catch{}await cycleEvent(token,"analysis",s.id,detail,"error");}
-  }
+  }));
   const next=await paperStep("paper_after",new Date());
   return {paper,results,next};
  }finally{await sql()`update data_cache set expires_at=now() where key='lock:technical-cycle' and value->>'token'=${token}`;}

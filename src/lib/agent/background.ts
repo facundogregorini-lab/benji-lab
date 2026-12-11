@@ -59,9 +59,10 @@ export async function durableResponse<R extends ResponseLike>(
     if (!response.id) throw new UncertainSubmission(step);
     record = {hash,state:"accepted",id:response.id};
     await journal.put(key,JSON.stringify(record));
-    await ops.onAccepted?.(response.id);
+
   }
   if (!record.id) throw new UncertainSubmission(step);
+  await ops.onAccepted?.(record.id);
   const sleep = ops.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve,ms)));
   for (;;) {
     if (response && response.status !== "queued" && response.status !== "in_progress") return response;

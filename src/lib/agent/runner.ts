@@ -26,8 +26,8 @@ export interface RunnerParams {
   committeeReview?: boolean; // explicit opt-in, never enabled by the model
   deadline?: number;
   journal?: ExecutionJournal;
-  onAccepted?: (id: string) => Promise<void>;
-  beforePaidRequest?: (worstCaseCost: number) => Promise<void>;
+  onAccepted?: (id: string, step: string) => Promise<void>;
+  beforePaidRequest?: (worstCaseCost: number, step: string) => Promise<void>;
   onCheckpoint?: (progress: RunnerResult) => Promise<void>;
   onUsage?: (responseId: string, model: string, usage: Usage, cost: number) => Promise<void>;
 }
@@ -92,8 +92,8 @@ async function generate(p:RunnerParams, journal:ExecutionJournal, step:string, p
   return durableResponse(journal,step,request,deadline,{
     create:timeout=>openai().responses.create(request,{timeout}),
     retrieve:(id,timeout)=>openai().responses.retrieve(id,{},{timeout}),
-    beforeSubmit:()=>p.beforePaidRequest?.(worstCaseCost)??Promise.resolve(),
-    onAccepted:p.onAccepted,
+    beforeSubmit:()=>p.beforePaidRequest?.(worstCaseCost,step)??Promise.resolve(),
+    onAccepted:id=>p.onAccepted?.(id,step)??Promise.resolve(),
   });
 }
 async function countInput(journal:ExecutionJournal, request:Parameters<OpenAI["responses"]["inputTokens"]["count"]>[0], deadline:number):Promise<number>{

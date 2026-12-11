@@ -51,7 +51,7 @@ export async function syncTechnicalPaper(now=new Date()){
    if(mark!==null)await tx`update public.technical_paper_books set cash=${cash},shares=${qty},last_mark_at=${last},mark_price=${mark} where strategy=${book.strategy}`;
   }
  });
- const signals=await sql()<Signal[]>`select distinct on (r.agent_id) r.agent_id,a.max_exposure,r.bar_end::text,r.signal,r.ai_status,r.ai_decision,r.indicators from public.technical_runs r join public.technical_agents a on a.id=r.agent_id where a.monitoring_enabled and r.frequency=a.frequency and r.ai_status not in ('pending','reserved') order by r.agent_id,r.bar_end desc,r.created_at desc`;
+ const signals=await sql()<Signal[]>`select distinct on (r.agent_id) r.agent_id,a.max_exposure,r.bar_end::text,r.signal,r.ai_status,r.ai_decision,r.indicators from public.technical_runs r join public.technical_agents a on a.id=r.agent_id where a.monitoring_enabled and r.frequency=a.frequency and r.ai_status not in ('pending','busy','reserved') order by r.agent_id,r.bar_end desc,r.created_at desc`;
  for(const latest of signals){
   const ai=latest.ai_status==="completed"?latest.ai_decision?.action:null;
   const structure=latest.indicators.structural;
