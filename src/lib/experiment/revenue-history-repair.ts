@@ -28,7 +28,33 @@ function fourQuarters(facts:Fact[],end:string):TTM|null{
  if(distance(picked[3].start!,end)<350||distance(picked[3].start!,end)>380)return null;
  return {value:picked.reduce((s,f)=>s+f.val,0),end,filed:picked.map(f=>f.filed).sort().at(-1)!,method:"four_contiguous_fiscal_quarters"};
 }
-function ttm(facts:Fact[],end:string):TTM|null{return ttmAt(facts,end)??fourQuarters(facts,end);}
+// Build discrete quarters from cumulative periods with identical fiscal starts.
+function expandQuarters(facts:Fact[]):Fact[]{
+ const out=[...facts],existing=new Set(facts.filter(quarter).map(f=>f.start+"|"+f.end));
+ for(const a of facts){
+  if(!a.start||durationDays(a)<170||durationDays(a)>380)continue;
+  const prev=facts.filter(b=>b.start===a.start&&b.end<a.end&&distance(b.end,a.end)>=80&&distance(b.end,a.end)<=100&&b.val<=a.val).sort((x,y)=>y.end.localeCompare(x.end)||y.filed.localeCompare(x.filed))[0];
+  if(!prev)continue;
+  const start=plusDay(prev.end),key=start+"|"+a.end;if(existing.has(key))continue;
+  const q={...a,start,val:a.val-prev.val,filed:[a.filed,prev.filed].sort().at(-1)!};
+  if(quarter(q)){out.push(q);existing.add(key);}
+ }
+ return out;
+}
+function ttm(facts:Fact[],end:string):TTM|null{return ttmAt(facts,end)??fourQuarters(expandQuarters(facts),end);}
+// Cross-taxonomy continuity is allowed only when the issuer actually reported
+// both tags at the same fiscal boundaries and with the same value. Never infer
+// equivalence from similar-looking names alone. Bank net-interest revenue is
+// intentionally not bridged to gross-sales concepts.
+function bridge(a:Fact[],b:Fact[]){
+ const map=new Map(a.map(f=>[f.start+"|"+f.end,f]));
+ const overlaps=b.filter(f=>{const x=map.get(f.start+"|"+f.end);return x&&x.val===f.val&&f.val>0&&durationDays(f)>=80;});
+ if(!overlaps.length)return null;
+ const conflicting=b.some(f=>{const x=map.get(f.start+"|"+f.end);return x&&x.val!==f.val;});
+ if(conflicting)return null;
+ const merged=new Map([...a,...b].map(f=>[f.start+"|"+f.end,f]));
+ return [...merged.values()].sort((x,y)=>x.end.localeCompare(y.end)||durationDays(x)-durationDays(y));
+}
 export function recoverRevenueGrowth(cf:CompanyFacts,asOf:string):Recovery|null{
  const available=concepts.flatMap(concept=>{
   const raw=cf.facts?.["us-gaap"]?.[concept]?.units?.USD;
@@ -45,6 +71,17 @@ export function recoverRevenueGrowth(cf:CompanyFacts,asOf:string):Recovery|null{
   const current=ttm(facts,currentEnd);if(!current||current.value<0||current.filed>asOf)continue;
   const priorEnds=[...new Set(facts.filter(f=>distance(f.end,currentEnd)>=350&&distance(f.end,currentEnd)<=380).map(f=>f.end))].sort((a,b)=>Math.abs(distance(a,currentEnd)-365)-Math.abs(distance(b,currentEnd)-365));
   for(const priorEnd of priorEnds){const prior=ttm(facts,priorEnd);if(!prior||prior.value<=0||prior.filed>asOf)continue;const growth=current.value/prior.value-1;if(Number.isFinite(growth))return {growth,current,prior,concept};}
+ }
+ for(const a of available){
+  if(a.concept==="RevenuesNetOfInterestExpense")continue;
+  for(const b of available){
+   if(a===b||b.concept==="RevenuesNetOfInterestExpense")continue;
+   const facts=bridge(a.facts,b.facts);if(!facts)continue;
+   const currentEnd=facts.filter(f=>distance(f.end,end)<=7).map(f=>f.end).sort().at(-1);if(!currentEnd)continue;
+   const current=ttm(facts,currentEnd);if(!current||current.value<0||current.filed>asOf)continue;
+   const priorEnds=[...new Set(facts.filter(f=>f.end<currentEnd&&distance(f.end,currentEnd)>=350&&distance(f.end,currentEnd)<=380).map(f=>f.end))].sort((x,y)=>Math.abs(distance(x,currentEnd)-365)-Math.abs(distance(y,currentEnd)-365));
+   for(const priorEnd of priorEnds){const prior=ttm(facts,priorEnd);if(!prior||prior.value<=0||prior.filed>asOf)continue;const growth=current.value/prior.value-1;if(Number.isFinite(growth))return {growth,current,prior,concept:a.concept+" + "+b.concept+" (reported overlap verified)"};}
+  }
  }
  return null;
 }
