@@ -224,6 +224,46 @@
       "to": "2019-12-24",
       "source": "https://www.sec.gov/Archives/edgar/data/1532063/000114036118045477/form8k.htm",
       "note": "December 21 new Cigna CI common shares; new parent CIK corroborated by its 8-K"
+    },
+    {
+      "symbol": "A",
+      "cik": "0001090872",
+      "from": "2018-12-21",
+      "to": "2019-12-21",
+      "source": "https://www.sec.gov/Archives/edgar/data/1090872/000109087218000019/a-10312018x10k.htm",
+      "note": "Agilent annual filing"
+    },
+    {
+      "symbol": "LEN",
+      "cik": "0000920760",
+      "from": "2018-04-15",
+      "to": "2019-04-15",
+      "source": "https://www.sec.gov/Archives/edgar/data/920760/000162828018004111/0001628280-18-004111-index.htm",
+      "note": "Lennar historical CIK corroborates earlier explicitly named stock"
+    },
+    {
+      "symbol": "C",
+      "cik": "0000831001",
+      "from": "2018-03-01",
+      "to": "2019-03-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/831001/000083100118000040/c-12312017x10k.htm",
+      "note": "Citigroup 2017 annual filing, same issuer CIK confirmed by contemporary SEC prospectus"
+    },
+    {
+      "symbol": "C",
+      "cik": "0000831001",
+      "from": "2017-06-01",
+      "to": "2018-06-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/831001/000119312517168574/d384367d424b2.htm",
+      "note": "Citigroup explicitly identifies common stock C"
+    },
+    {
+      "symbol": "CBS",
+      "cik": "0000813828",
+      "from": "2016-12-01",
+      "to": "2018-03-01",
+      "source": "https://www.sec.gov/Archives/edgar/data/813828/000081382815000009/cbs_10k-123114.htm",
+      "note": "CBS Class B listing; historical corporate identity corroborated by contemporaneous 2017 10-K"
     }
   ]
 }
