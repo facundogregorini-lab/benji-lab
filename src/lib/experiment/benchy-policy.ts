@@ -1,4 +1,4 @@
-export type BenchySettings={benchy_enabled:boolean;benchy_frequency:"daily"|"weekdays"|"weekly"|"monthly";benchy_hour:number;benchy_minute:number;benchy_weekday:number;benchy_monthday:number;benchy_set_budget_usd:number;monthly_ai_budget_usd:number;enabled:boolean};
+export type BenchySettings={benchy_enabled:boolean;benchy_frequency:"daily"|"weekdays"|"weekly"|"monthly";benchy_hour:number;benchy_minute:number;benchy_weekday:number;benchy_monthday:number;benchy_set_budget_usd:number;monthly_ai_budget_usd:number;benchy_monthly_budget_usd?:number;enabled:boolean};
 export function localScheduleParts(now:Date){
  const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"America/Argentina/Buenos_Aires",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23",weekday:"short"}).formatToParts(now);
  const get=(k:string)=>parts.find(p=>p.type===k)!.value;
