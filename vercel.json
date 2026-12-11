@@ -60,14 +60,6 @@
     {
       "path": "/api/cron/research",
       "schedule": "30 23 * * 1-5"
-    },
-    {
-      "path": "/api/cron/analyze",
-      "schedule": "5 14 11 12 *"
-    },
-    {
-      "path": "/api/cron/hybrid",
-      "schedule": "7 14 11 12 *"
     }
   ]
 }
