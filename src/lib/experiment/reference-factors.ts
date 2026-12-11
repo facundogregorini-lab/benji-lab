@@ -1,4 +1,5 @@
 import {holm,neweyWestSE,studentTUpperTail} from "../metrics/significance";
+import {Ridge4,rank01,dot,COMBINED_PROTOCOL} from "./reference-ridge";
 import type {FactorBar} from "./factor-backtest";
 export const FACTOR_PROTOCOL="reference-price-factors-v1";
 export const FACTORS=[
@@ -15,9 +16,11 @@ function ranks(a:number[]){
 }
 function corr(a:number[],b:number[]){const x=ranks(a),y=ranks(b),mx=mean(x),my=mean(y);let xy=0,xx=0,yy=0;for(let i=0;i<x.length;i++){const dx=x[i]-mx,dy=y[i]-my;xy+=dx*dy;xx+=dx*dx;yy+=dy*dy;}return xx&&yy?xy/Math.sqrt(xx*yy):null;}
 function rng(seed:number){return ()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};}
-export function referenceFactorStudy(bars:FactorBar[],spy:FactorBar[],members:(date:string)=>string[],start="2017-02-01",end="2026-12-08",minCoverage=.8,horizon=1){
+export function referenceFactorStudy(bars:FactorBar[],spy:FactorBar[],members:(date:string)=>string[],start="2017-02-01",end="2026-12-08",minCoverage=.8,horizon=1,combine=false){
  if(![1,5,20].includes(horizon))throw Error("Unsupported fixed horizon");
- const protocol=horizon===1?FACTOR_PROTOCOL:"reference-price-factors-h"+horizon+"-v1";
+ const protocol=combine?COMBINED_PROTOCOL+"-h"+horizon:horizon===1?FACTOR_PROTOCOL:"reference-price-factors-h"+horizon+"-v1";
+ const model=new Ridge4(),warm=Math.ceil(504/horizon);
+ const ml:{date:string;n:number;trainCohorts:number;coefficients:number[];rankIC:number|null;top:number;random:number;equal:number;market:number;costBps:number}[]=[];
  const sessions=spy.filter(b=>b.date<=end).sort((a,b)=>a.date.localeCompare(b.date)),dates=sessions.map(b=>b.date),idx=new Map(dates.map((d,i)=>[d,i]));
  const data=new Map<string,{o:Float64Array;c:Float64Array}>();
  for(const b of bars){const i=idx.get(b.date);if(i===undefined||!Number.isFinite(b.open)||!Number.isFinite(b.close)||b.open<=0||b.close<=0)continue;let a=data.get(b.symbol);if(!a){a={o:new Float64Array(dates.length),c:new Float64Array(dates.length)};data.set(b.symbol,a);}if(a.c[i])throw Error("Duplicate bar");a.o[i]=b.open;a.c[i]=b.close;}
@@ -56,6 +59,23 @@ export function referenceFactorStudy(bars:FactorBar[],spy:FactorBar[],members:(d
    return {id:f.id,rankIC:corr(observed.map(r=>r.score[j]),observed.map(r=>r.outcome!)),top:t,bottom:b,grossExcess:t-market,netExcess:t-market-.002,randomExcess:t-randomTopMean};
   });
   daily.push({date,n:available.length,coverage,missingOutcomes:available.length-observed.length,fractionAboveMarket:observed.filter(r=>r.outcome!>market).length/observed.length,randomTopMean,signals});
+  if(combine){
+   const ranked=FACTORS.map((_,j)=>rank01(available.map(r=>r.score[j])));
+   const x=available.map((_,i)=>ranked.map(v=>v[i]));
+   const coef=model.coefficients();
+   if(model.cohorts>=warm&&coef){
+    const prediction=x.map(v=>dot(v,coef)),equal=x.map(v=>mean(v));
+    const topOf=(scores:number[])=>{
+     const selected=available.map((r,i)=>({...r,s:scores[i]})).sort((a,b)=>b.s-a.s||a.symbol.localeCompare(b.symbol)).slice(0,k);
+     const obs=selected.flatMap(r=>r.outcome===null?[]:[r.outcome]);if(obs.length/k<.95)throw Error("Combined cohort missing outcomes "+date);return mean(obs);
+    };
+    const observedIndices=available.flatMap((r,i)=>r.outcome===null?[]:[i]);
+    ml.push({date,n:available.length,trainCohorts:model.cohorts,coefficients:coef,rankIC:corr(observedIndices.map(i=>prediction[i]),observedIndices.map(i=>available[i].outcome!)),top:topOf(prediction),random:randomTopMean,equal:topOf(equal),market,costBps:20});
+   }
+   // This cohort's labels mature only at its end. The next cohort starts thereafter.
+   const train=available.flatMap((r,i)=>r.outcome===null?[]:[{x:x[i],y:r.outcome}]);
+   model.observe(train.map(r=>r.x),train.map(r=>r.y));
+  }
  }
  if(!daily.length||daily[0].date!==start||daily.length!==cohorts)throw Error("Incomplete reference study");
  const summaries=FACTORS.map((f,j)=>{
@@ -64,5 +84,14 @@ export function referenceFactorStudy(bars:FactorBar[],spy:FactorBar[],members:(d
   return {...f,rankIC:ic.length?mean(ic):null,topMinusBottomBps:mean(x.map(s=>s.top-s.bottom))*10000,grossExcessBps:mean(x.map(s=>s.grossExcess))*10000,netExcessBps:mean(x.map(s=>s.netExcess))*10000,randomExcessBps:m*10000,p};
  });
  const adj=holm(summaries.map(s=>s.p));
- return {protocol,start,end:dates[first+cohorts*horizon-1],horizon,unusedTailSessions:dates.length-first-cohorts*horizon,sessions:daily.length,observations:daily.reduce((n,d)=>n+d.n,0),minCoverage:Math.min(...daily.map(d=>d.coverage)),missingOutcomes:daily.reduce((n,d)=>n+d.missingOutcomes,0),meanFractionAboveMarket:mean(daily.map(d=>d.fractionAboveMarket)),factors:summaries.map((s,i)=>({...s,adjustedP:adj[i]})),daily,limitations:["Exploratory "+horizon+"-session non-overlapping open-to-final-close ranking diagnostics, not a portfolio backtest, no new holdout.","Same known universe, same top-quintile count, 32 fixed-seed random selections per date. Outcome missingness is audited; complete-case means are not executable returns.","Equal-weight cohort universe benchmark, not SPY. Net excess subtracts illustrative 20 bps round trip per cohort; random control shares that cost, so it cancels in the paired difference.","Price-only reference factors; not Qlib Alpha158, AQR QMJ, BAB, or full RD-Agent. Adjusted historical prices may contain retrospective vendor adjustments; ticker identity remains a limitation.","Jan 2016 warm-up limits evaluation to Feb 2017 onward. No parameter search or production promotion."]};
+ const combined=combine?(()=>{
+  if(ml.length!==cohorts-warm||ml.length<20)throw Error("Insufficient combined holdout cohorts");
+  const comparisons=["random","equal","market"].map(key=>{
+   const a=ml.map(d=>d.top-d[key as "random"|"equal"|"market"]),m=mean(a),se=neweyWestSE(a);
+   return {control:key,excessBps:m*10000,p:se>0?Math.min(1,2*studentTUpperTail(Math.abs(m/se),a.length-1)):null};
+  });
+  const ic=ml.flatMap(d=>d.rankIC===null?[]:[d.rankIC]);
+  return {trainCohorts:warm,testCohorts:ml.length,testStart:ml[0].date,rankIC:ic.length?mean(ic):null,comparisons,netVsMarketBps:comparisons[2].excessBps-20,observations:ml.reduce((n,d)=>n+d.n,0),daily:ml};
+ })():null;
+ return {combined,protocol,start,end:dates[first+cohorts*horizon-1],horizon,unusedTailSessions:dates.length-first-cohorts*horizon,sessions:daily.length,observations:daily.reduce((n,d)=>n+d.n,0),minCoverage:Math.min(...daily.map(d=>d.coverage)),missingOutcomes:daily.reduce((n,d)=>n+d.missingOutcomes,0),meanFractionAboveMarket:mean(daily.map(d=>d.fractionAboveMarket)),factors:summaries.map((s,i)=>({...s,adjustedP:adj[i]})),daily,limitations:["Exploratory "+horizon+"-session non-overlapping open-to-final-close ranking diagnostics, not a portfolio backtest, no new holdout.","Same known universe, same top-quintile count, 32 fixed-seed random selections per date. Outcome missingness is audited; complete-case means are not executable returns.","Equal-weight cohort universe benchmark, not SPY. Net excess subtracts illustrative 20 bps round trip per cohort; random control shares that cost, so it cancels in the paired difference.","Price-only reference factors; not Qlib Alpha158, AQR QMJ, BAB, or full RD-Agent. Adjusted historical prices may contain retrospective vendor adjustments; ticker identity remains a limitation.","Jan 2016 warm-up limits evaluation to Feb 2017 onward. No parameter search or production promotion."]};
 }
