@@ -18,7 +18,7 @@ export async function syncTechnicalPaper(now=new Date()){
  if(cutoff<=first)return {skipped:"awaiting closed bars"};
  const days=await tradingDays(nyDate(first),nyDate(cutoff));
  const sessions=new Map(days.map(d=>[d.date,d]));
- let raw:Bar[]=[],token:string|undefined;
+ const raw:Bar[]=[];let token:string|undefined;
  for(let i=0;i<10;i++){
   const r=await alpacaData<{bars:Bar[]|null;next_page_token:string|null}>("/v2/stocks/SPY/bars",{timeframe:"15Min",start:first.toISOString(),end:cutoff.toISOString(),feed:"sip",adjustment:"raw",limit:10000,sort:"asc",page_token:token});
   raw.push(...(r.bars??[]));token=r.next_page_token??undefined;if(!token)break;if(i===9)throw Error("Paper history pagination incomplete");
