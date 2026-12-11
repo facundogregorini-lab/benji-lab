@@ -5,6 +5,7 @@ import {priceFeatures,scoreUniverse} from "@/lib/intelligence/screen";
 import {factorBacktest,type FactorBar,type FactorCandidate,type FactorFrame} from "./factor-backtest";
 import {historicalMembersLong} from "./training-history";
 import {edLongBacktest} from "./ed-long-backtest";
+import issuerEvidence from "./training-data/sec-issuer-evidence.json";
 import type {Bar} from "../technical/indicators";
 import {addDays} from "../calendar/time";
 const START="2016-12-08",END="2026-12-08",PRICE="sp500_daily_10y_v2",SEC="sp500_sec_pit_10y_v1",FIRST="sp500_sec_first_frame_v1",IDENTITY="sp500_identity_sec345_v1";
@@ -23,11 +24,17 @@ async function claim(kind:string,protocol:string){
 }
 async function save(id:string,result:unknown){await sql()`update training_runs set status='completed',result=${sql().json(result as never)},finished_at=now() where id=${id}`;}
 async function fail(id:string,e:unknown){await sql()`update training_runs set status='failed',error=${String(e).slice(0,1000)},finished_at=now() where id=${id}`;}
-function issuerAt(evidence:Identity[],date:string){
+function issuerAt(evidence:Identity[],date:string,symbol:string){
  // Require affirmative evidence of the ticker/CIK relationship before the signal;
  // no inference from the current SEC ticker list or a later filing.
  const recent=evidence.filter(e=>e.first<date&&e.last>=addDays(date,-370));
- const ids=[...new Set(recent.map(e=>e.cik))];return ids.length===1?ids[0]:null;
+ const ids=[...new Set(recent.map(e=>e.cik))];
+ const verified=issuerEvidence.records.filter(e=>e.symbol===symbol&&e.from<date&&date<=e.to);
+ const proven=[...new Set(verified.map(e=>e.cik))];
+ if(proven.length>1)return null;
+ if(ids.length===1)return proven.length===1&&proven[0]!==ids[0]?null:{cik:ids[0],source:null};
+ if(proven.length===1)return {cik:proven[0],source:verified[0].source};
+ return null;
 }
 export async function runDecadeReplay(){
  if(!await ready())return {status:"skipped",reason:"Operational priority or paused"};
@@ -77,13 +84,14 @@ export async function runDecadeReplay(){
   for(const {payload} of supplements)for(const f of payload.recovered)if(Number.isFinite(f.growth)&&f.current.filed<f.signalDate&&f.prior.filed<f.signalDate&&f.current.end<f.signalDate&&f.prior.end<f.signalDate){const k=payload.cik+"|"+f.signalDate;if(!repairedGrowth.has(k))repairedGrowth.set(k,f.growth);}
   const histories=new Map<string,FactorBar[]>();for(const b of priceBars){const a=histories.get(b.symbol)??[];a.push(b);histories.set(b.symbol,a);}for(const a of histories.values())a.sort((x,y)=>x.date.localeCompare(y.date));
   const frames:FactorFrame[]=[];
+  const identityRepairs:{symbol:string;signalDate:string;cik:string;source:string}[]=[];
   const audits:{signalDate:string;members:number;identity:number;filing:number;priced:number;eligible:number}[]=[];
   for(const tradeDate of dates.filter((d,i)=>i===0||d.slice(0,7)!==dates[i-1].slice(0,7))){
    const signalDate=spy[spy.findIndex(b=>b.date===tradeDate)-1].date,universe=historicalMembersLong(signalDate),candidates:FactorCandidate[]=[];
    let identity=0,filing=0,priced=0;
    const recentCalendar=spy.filter(b=>b.date<=signalDate).slice(-64).map(b=>b.date);
    for(const symbol of universe){
-    const cik=issuerAt(bySymbol.get(symbol)??[],signalDate);if(!cik)continue;identity++;
+    const resolved=issuerAt(bySymbol.get(symbol)??[],signalDate,symbol);if(!resolved)continue;const {cik,source}=resolved;if(source)identityRepairs.push({symbol,signalDate,cik,source});identity++;
     const f=filings.get(cik+"|"+signalDate);if(!f?.latestFiled||!f.latestPeriodEnd||f.latestFiled>=signalDate||f.latestPeriodEnd>=signalDate)continue;
     const sourced=[...Object.values(f.ttm),...Object.values(f.balance)].filter(x=>x!==null);
     if(sourced.some(x=>x!.filed>=signalDate||x!.end>=signalDate))continue;
@@ -98,7 +106,7 @@ export async function runDecadeReplay(){
    const eligible=scoreUniverse(candidates).filter(r=>r.scores.value!=null&&r.scores.quality!=null&&r.scores.growth!=null).length;
    audits.push({signalDate,members:universe.length,identity,filing,priced,eligible});frames.push({signalDate,tradeDate,members:universe,candidates});
   }
-  const coverage={recoveredRevenueInputs:repairedGrowth.size,frames:audits,minIdentity:Math.min(...audits.map(a=>a.identity/a.members)),minEligible:Math.min(...audits.map(a=>a.eligible/a.members))};
+  const coverage={identityRepairs,identityRepairCount:identityRepairs.length,recoveredRevenueInputs:repairedGrowth.size,frames:audits,minIdentity:Math.min(...audits.map(a=>a.identity/a.members)),minEligible:Math.min(...audits.map(a=>a.eligible/a.members))};
   for(const [kind,protocol] of [["fundamental","buffy-pit-factor-proxy-10y-v1"],["hybrid","cliff-pit-factor-proxy-10y-v1"]] as const){
    if(!await ready())return {status:"partial",result};
    const id=await claim(kind,protocol);if(!id){result[kind]={status:"unchanged"};continue;}
