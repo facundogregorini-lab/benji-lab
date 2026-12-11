@@ -31,16 +31,17 @@ export function retryable(error: unknown, kind: RequestKind): boolean {
   return kind === "count" && ((typeof e.status === "number" && (e.status === 408 || e.status >= 500)) ||
     /connection|timeout|network/i.test(failureCode(error)));
 }
-export function requestTimeout(deadline: number, now = Date.now()): number {
+export function requestTimeout(deadline: number, now = Date.now(), kind: RequestKind = "generation"): number {
   const remaining = deadline - now - RESERVE_MS;
   if (remaining < 5_000) throw new Error("deadline exceeded before provider request");
-  return Math.min(240_000, remaining);
+  // Frontier reasoning may need more than four minutes; keep the job deadline authoritative.
+  return Math.min(kind === "generation" ? 480_000 : 60_000, remaining);
 }
 export async function providerRequest<T>(
   kind: RequestKind, deadline: number, call: (timeout: number) => Promise<T>,
 ): Promise<T> {
   for (let attempt = 0; ; attempt++) {
-    const timeout = requestTimeout(deadline);
+    const timeout = requestTimeout(deadline, Date.now(), kind);
     try { return await call(timeout); }
     catch (error) {
       if (attempt + 1 >= MAX_ATTEMPTS || !retryable(error, kind)) throw error;
