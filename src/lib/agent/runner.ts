@@ -76,6 +76,17 @@ function usageOf(r: OpenAI.Responses.Response): Usage {
   };
 }
 
+/** Resolve an abandoned response before another trading session, without creating a decision. */
+export async function reconcileAbandonedResponse(id:string,deadline:number){
+  let response=await providerRequest("count",deadline,timeout=>openai().responses.retrieve(id,{},{timeout}));
+  if(response.status==="queued"||response.status==="in_progress"){
+    // Cancellation is idempotent for a background response. Never submit a new generation here.
+    response=await providerRequest("count",deadline,timeout=>openai().responses.cancel(id,{timeout}));
+  }
+  if(response.status==="queued"||response.status==="in_progress")throw Error("Previous response still active");
+  return {id:response.id,model:response.model,status:response.status,usage:usageOf(response)};
+}
+
 async function generate(p:RunnerParams, journal:ExecutionJournal, step:string, params:OpenAI.Responses.ResponseCreateParamsNonStreaming, deadline:number, worstCaseCost:number) {
   const request={...params,background:true,store:true};
   return durableResponse(journal,step,request,deadline,{
