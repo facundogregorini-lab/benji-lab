@@ -35,11 +35,11 @@ export async function runTrainingAiReview(){
   const p=pricing(model);
   const id=await sql().begin(async tx=>{
    await tx`select pg_advisory_xact_lock(62511016)`;
-   const [s]=await tx<{enabled:boolean;initial:number;monthly:number}[]>`select enabled,initial_ai_budget_usd::float8 as initial,monthly_ai_budget_usd::float8 as monthly from training_settings where id`;
+   const [s]=await tx<{enabled:boolean;initial:number;monthly:number;set_cap:number}[]>`select enabled,initial_ai_budget_usd::float8 as initial,monthly_ai_budget_usd::float8 as monthly,benchy_set_budget_usd::float8 as set_cap from training_settings where id`;
    if(!s?.enabled)return null;
    const [budget]=await tx<{cycle:number;month:number;total:number}[]>`select coalesce(sum(reserved_usd) filter(where protocol=${protocol}),0)::float8 as cycle,coalesce(sum(case when actual_cost_usd is null then reserved_usd else greatest(actual_cost_usd,reserved_usd) end) filter(where started_at>=date_trunc('month',now())),0)::float8 as month,coalesce(sum(case when actual_cost_usd is null then reserved_usd else greatest(actual_cost_usd,reserved_usd) end),0)::float8 as total from training_ai_reviews`;
    const [other]=await tx<{month:number;total:number}[]>`select coalesce(sum(ai_cost_usd) filter(where started_at>=date_trunc('month',now())),0)::float8 as month,coalesce(sum(ai_cost_usd),0)::float8 as total from training_runs`;
-   if(budget.cycle+cap>1.000001||budget.month+other.month+cap>s.monthly||budget.total+other.total+cap>s.initial)return null;
+   if(budget.cycle+cap>Math.min(1,s.set_cap)+.000001||budget.month+other.month+cap>s.monthly||budget.total+other.total+cap>s.initial)return null;
    const [r]=await tx<{id:string}[]>`insert into training_ai_reviews(model,protocol,evidence_hash,evidence,status,reserved_usd) select ${model},${protocol},${evidenceHash},${sql().json(evidence as never)},'running',${cap} where not exists(select 1 from training_ai_reviews where model=${model} and protocol=${protocol}) on conflict do nothing returning id`;
    return r?.id??null;
   });
