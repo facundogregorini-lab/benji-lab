@@ -5,7 +5,7 @@ import {addDays,nyDate,nyMinutes,parseHHMM} from "@/lib/calendar/time";
 import {validBars,type Bar,type Frequency} from "./indicators";
 type Response={bars:Bar[]|null;next_page_token:string|null};
 async function fetchBars(timeframe:"1Day"|"15Min",start:string,end:string){
- let token:string|undefined;let all:Bar[]=[];
+ let token:string|undefined;const all:Bar[]=[];
  for(let i=0;i<10;i++){
   const r=await alpacaData<Response>("/v2/stocks/SPY/bars",{timeframe,start,end,feed:"sip",adjustment:"all",limit:10000,sort:"asc",page_token:token});
   all.push(...(r.bars??[]));token=r.next_page_token??undefined;if(!token)return validBars(all);
