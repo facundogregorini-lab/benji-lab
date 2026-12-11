@@ -3,13 +3,15 @@ import {randomUUID} from "node:crypto";
 import {sql} from "@/lib/db";
 import {historicalMembersLong} from "./training-history";
 import {referenceFactorStudy,FACTOR_PROTOCOL} from "./reference-factors";
+import {holm} from "../metrics/significance";
 import type {FactorBar} from "./factor-backtest";
 import type {Bar} from "../technical/indicators";
 export async function runReferenceFactors(){
  const [ready]=await sql()<{ok:boolean}[]>`select coalesce((select enabled from training_settings where id),false) and not exists(select 1 from data_cache where key like 'lock:%' and expires_at>now()) and not exists(select 1 from job_runs where status='running' and started_at>now()-interval '20 minutes') as ok`;
  if(!ready?.ok)return {status:"skipped",reason:"Operational priority or paused"};
  const [existing]=await sql()<{n:number}[]>`select count(*)::int n from training_history_chunks where dataset='reference_factor_results' and chunk_key=${FACTOR_PROTOCOL}`;
- if(existing.n)return {status:"unchanged"};
+ const [multi]=await sql()<{n:number}[]>`select count(*)::int n from training_history_chunks where dataset='reference_factor_results' and chunk_key in ('reference-price-factors-h5-v1','reference-price-factors-h20-v1')`;
+ if(existing.n&&multi.n===2)return {status:"unchanged"};
  const token=randomUUID(),lock=await sql()`insert into data_cache(key,value,source,expires_at) values('lock:training-lab',${sql().json({token})},'training-lock',now()+interval '10 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
  if(!lock.length)return {status:"skipped",reason:"Training running"};
  try{
@@ -22,8 +24,14 @@ export async function runReferenceFactors(){
   if(chunks.length!==32)throw Error("Incomplete reference archive "+y);
   for(const c of chunks)for(const p of c.bars)bars.push(p);
  }
- const result=referenceFactorStudy(bars,spy,historicalMembersLong);
- await sql()`insert into training_history_chunks(dataset,chunk_key,source,payload,observations) values('reference_factor_results',${FACTOR_PROTOCOL},'Alpaca SIP and reconstructed membership; no AI',${sql().json(result as never)},${result.observations}) on conflict do nothing`;
- const {daily,...summary}=result;return {status:"completed",...summary,aiCostUsd:0};
+ const results=[5,20].map(h=>referenceFactorStudy(bars,spy,historicalMembersLong,"2017-02-01","2026-12-08",.8,h));
+ const corrected=holm(results.flatMap(r=>r.factors.map(f=>f.p)));
+ for(let i=0;i<results.length;i++){
+  const result=results[i];result.factors.forEach((f,j)=>f.adjustedP=corrected[i*result.factors.length+j]);
+  result.limitations.push("Holm correction across eight prespecified multi-session factor/horizon tests; earlier daily study remains a separate exploratory family.");
+ }
+ if(!existing.n)results.unshift(referenceFactorStudy(bars,spy,historicalMembersLong));
+ for(const result of results)await sql()`insert into training_history_chunks(dataset,chunk_key,source,payload,observations) values('reference_factor_results',${result.protocol},'Alpaca SIP and reconstructed membership; no AI',${sql().json(result as never)},${result.observations}) on conflict do nothing`;
+ return {status:"completed",results:results.map(({daily,...r})=>r),aiCostUsd:0};
  }finally{await sql()`update data_cache set expires_at=now() where key='lock:training-lab' and value->>'token'=${token}`;}
 }
