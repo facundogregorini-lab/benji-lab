@@ -13,7 +13,7 @@ export function localScheduleParts(now:Date){
 export function isBenchyDue(s:BenchySettings,now=new Date()){
  if(!s.benchy_enabled)return false;
  const p=localScheduleParts(now),t=p.hour*60+p.minute,target=s.benchy_hour*60+s.benchy_minute;
- if(t<target||t>=target+15)return false;
+ if(t<target||t>=target+120)return false;
  return s.benchy_frequency==="daily"||s.benchy_frequency==="weekdays"&&p.weekday>=1&&p.weekday<=5||s.benchy_frequency==="weekly"&&p.weekday===s.benchy_weekday||s.benchy_frequency==="monthly"&&p.day===s.benchy_monthday;
 }
 export function formatBenchyTime(s:BenchySettings){return String(s.benchy_hour).padStart(2,"0")+":"+String(s.benchy_minute).padStart(2,"0");}
