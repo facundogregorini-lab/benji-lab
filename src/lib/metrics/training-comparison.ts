@@ -11,7 +11,7 @@ export function compareSamples(samples:{values:number[];delta:number|null}[]):Co
  const raw=samples.map(({values,delta})=>{
   const n=values.length,mean=n&&values.every(Number.isFinite)?values.reduce((s,x)=>s+x,0)/n:null;
   const se=mean!==null&&n>=MIN_SESSIONS?neweyWestSE(values):null;
-  const p=se!==null&&se>0&&mean!==null?Math.min(1,2*studentTUpperTail(Math.abs(mean/se),n-1)):null;
+  const p=se!==null&&se>0&&mean!==null?Math.min(1,2*studentTUpperTail(Math.abs(mean/se),n-1)):n>=MIN_SESSIONS&&values.every(v=>v===0)?1:null;
   return {n,mean,p,delta};
  });
  const adjusted=holm(raw.map(r=>r.p));
