@@ -4,7 +4,7 @@ import {sql} from "@/lib/db";
 import {tradingDays} from "@/lib/calendar/market";
 import {nyDate,nyMinutes,parseHHMM,addDays} from "@/lib/calendar/time";
 import {getBenchySettings} from "./benchy-schedule";
-import {sleeve,isCandidate,promotionGate,RESEARCH_PROTOCOL,HOLDOUT_SESSIONS,REPLAY_SESSIONS,KINDS,type Kind,type Point} from "./research-sleeve";
+import {sleeve,isCandidate,promotionGate,RESEARCH_PROTOCOL,HOLDOUT_SESSIONS,REPLAY_SESSIONS,type Kind,type Point} from "./research-sleeve";
 const hash=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
 const protocolByKind:Record<Kind,string>={fundamental:"buffy-pit-factor-proxy-10y-v1",hybrid:"cliff-pit-factor-proxy-10y-v1",john_daily:"john-fixed-rule-10y-v1",john_hourly:"john-hourly-fixed-10y-v1"};
 type Evidence={kind:Kind;session_date:string;source_key:string;version_key:string;nav:number;market_nav:number;evidence:unknown};
@@ -46,7 +46,7 @@ export async function captureResearchEvidence(now=new Date()){
 }
 export async function registerResearchCandidate(auditId:string,proposal:unknown){
  if(!isCandidate(proposal))return {registered:false,reason:"No supported proposal"};
- const rows=await sql()`insert into research_hypotheses(audit_id,kind,protocol,allocation_pct,rationale) select ${auditId},${proposal.kind},${RESEARCH_PROTOCOL},${proposal.allocationPct},${proposal.rationale} where exists(select 1 from benchy_audits where id=${auditId} and status='completed') on conflict do nothing returning id`;
+ const rows=await sql()`insert into research_hypotheses(audit_id,kind,protocol,allocation_pct,rationale) select ${auditId},${proposal.kind},${RESEARCH_PROTOCOL},${proposal.allocationPct},${proposal.rationale} where exists(select 1 from benchy_audits where id=${auditId} and status='completed') and exists(select 1 from training_settings where id and enabled and benchy_enabled) on conflict do nothing returning id`;
  return {registered:rows.length>0};
 }
 export async function researchSummary(){
@@ -58,16 +58,19 @@ export async function researchSummary(){
 export async function advanceResearch(now=new Date()){
  const settings=await getBenchySettings();if(!settings.enabled||!settings.benchy_enabled)return {skipped:"Research paused"};
  const captured=await captureResearchEvidence(now);
+ // Reconcile a completed audit if registration was interrupted after the paid call.
+ const proposals=await sql()<{id:string;candidate:unknown}[]>`select id,assessment->'candidate' candidate from benchy_audits where status='completed' and jsonb_typeof(assessment->'candidate')='object' and not exists(select 1 from research_hypotheses h where h.audit_id=benchy_audits.id) order by audit_date limit 30`;
+ for(const p of proposals)await registerResearchCandidate(p.id,p.candidate);
  const hs=await sql()<Hypothesis[]>`select id,kind,allocation_pct,status,source_key,version_key,created_at::text,updated_at::text,historical,replay from research_hypotheses where status in ('registered','historical','shadow') order by created_at`;
  for(const h of hs){
   try{
    if(h.status==="registered"){
-    const [base]=await sql()<{result:{points:Record<string,unknown>[];sessions:number}}[]>`select result from training_runs where protocol=${protocolByKind[h.kind]} and status='completed' order by data_cutoff desc limit 1`;
+    const [base]=await sql()<{id:string;result:{points:Record<string,unknown>[];sessions:number}}[]>`select id,result from training_runs where protocol=${protocolByKind[h.kind]} and status='completed' order by data_cutoff desc limit 1`;
     if(!base)continue;
     const pts:Point[]=base.result.points.map(p=>({date:String(p.date),champion:Number(p.strategy??p.technical),market:Number(p.spy)}));
     if(pts.length!==base.result.sessions||pts.length<2400)throw Error("Incomplete historical baseline");
     const result=sleeve(pts,h.allocation_pct,10000);
-    await sql()`update research_hypotheses set status='historical',historical=${sql().json({...compact(result),fidelity:"proxy only",confidence:"exploratory, previously observed data"} as never)},updated_at=now(),reason='Esperando 20 sesiones paper completas de la misma versión' where id=${h.id} and status='registered'`;
+    await sql()`update research_hypotheses set status='historical',historical=${sql().json({...compact(result),baselineRunId:base.id,fidelity:"proxy only",confidence:"exploratory, previously observed data"} as never)},updated_at=now(),reason='Esperando 20 sesiones paper completas de la misma versión' where id=${h.id} and status='registered'`;
     h.status="historical";
    }
    const rows=await sql()<Evidence[]>`select kind,session_date::text,source_key,version_key,nav::float8,market_nav::float8,evidence from research_evidence where kind=${h.kind} and session_date<=(${nyDate(now)}::date) order by session_date,source_key`;
@@ -84,7 +87,8 @@ export async function advanceResearch(now=new Date()){
     // Historical / replay evidence is exploratory; no claim that lower-fidelity ranks predict high-fidelity winners.
     // Only reject a malformed or risk-worsening sleeve; freeze the first actual future close as an anchor.
     if(replay.challenger.drawdownPct>replay.champion.drawdownPct+1e-8){await sql()`update research_hypotheses set status='rejected',replay=${sql().json(compact(replay) as never)},reason='Replay: deterioro de drawdown',updated_at=now() where id=${h.id} and status='historical'`;continue;}
-    const anchorDate=last.session_date;
+    const anchorDate=(await tradingDays(addDays(nyDate(now),1),addDays(nyDate(now),14)))[0]?.date;
+    if(!anchorDate)continue;
     await sql()`update research_hypotheses set status='shadow',source_key=${last.source_key},version_key=${last.version_key},replay=${sql().json({...compact(replay),anchorDate,fidelity:"recorded paper allocation only"} as never)},reason='Protocolo congelado: 252 retornos futuros; sin promoción automática',updated_at=now() where id=${h.id} and status='historical'`;
     continue;
    }
