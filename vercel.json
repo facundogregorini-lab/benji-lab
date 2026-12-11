@@ -31,7 +31,7 @@
     },
     {
       "path": "/api/cron/benchy",
-      "schedule": "20 23 * * *"
+      "schedule": "*/15 * * * *"
     },
     {
       "path": "/api/cron/hybrid",
