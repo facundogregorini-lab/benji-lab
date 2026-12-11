@@ -46,10 +46,6 @@
       "schedule": "30 4 * * 6"
     },
     {
-      "path": "/api/cron/training-history",
-      "schedule": "0 3-9 * * *"
-    },
-    {
       "path": "/api/cron/research",
       "schedule": "30 23 * * 1-5"
     },

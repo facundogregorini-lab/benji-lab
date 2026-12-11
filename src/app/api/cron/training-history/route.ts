@@ -13,6 +13,7 @@ export async function GET(req:Request){
  const secret=env().CRON_SECRET;if(!secret||secret.length<16)return NextResponse.json({error:"unauthorized"},{status:401});
  const a=Buffer.from(req.headers.get("authorization")??""),b=Buffer.from("Bearer "+secret);
  if(a.length!==b.length||!timingSafeEqual(a,b))return NextResponse.json({error:"unauthorized"},{status:401});
+ if(process.env.BENJI_BULK_HISTORY_ENABLED!=="true")return NextResponse.json({status:"skipped",reason:"Bulk historical processing paused to protect database transfer quota"});
  const p=nyParts();if(p.hour>=5&&p.hour<21)return NextResponse.json({status:"skipped",reason:"Operational hours"});
  try{
   // Alternate tasks by hour to keep each serverless invocation bounded; no paid model calls.
