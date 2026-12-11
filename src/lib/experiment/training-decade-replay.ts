@@ -2,7 +2,7 @@ import "server-only";
 import {randomUUID} from "node:crypto";
 import {sql} from "@/lib/db";
 import {priceFeatures,scoreUniverse} from "@/lib/intelligence/screen";
-import {factorBacktest,type FactorBar,type FactorCandidate,type FactorFrame} from "./factor-backtest";
+import {factorBacktest,type FactorBar,type FactorCandidate,type FactorFrame,type MergerSettlement} from "./factor-backtest";
 import {historicalMembersLong} from "./training-history";
 import {edLongBacktest} from "./ed-long-backtest";
 import issuerEvidence from "./training-data/sec-issuer-evidence.json";
@@ -51,13 +51,14 @@ export async function runDecadeReplay(){
   const dates=spy.map(b=>b.date).filter(d=>d>=START);
   if(dates[0]!==START||dates.at(-1)!==END)throw Error("Incomplete evaluation dates");
   const priceBars:FactorBar[]=[],raw=new Map<string,number>();
+  const corporateRaw=new Map<string,FactorBar>();
   const monthSignals=new Set(dates.filter((d,i)=>i===0||d.slice(0,7)!==dates[i-1].slice(0,7)).map(d=>spy[spy.findIndex(b=>b.date===d)-1].date));
   // Fetch bounded year chunks; store raw close only for actual rebalance signals.
   for(let year=2016;year<=2026;year++){
    if(!await ready())return {status:"partial",reason:"Operational priority"};
    const chunks=await sql()<{payload:{adjusted:FactorBar[];raw:FactorBar[]}}[]>`select payload from training_history_chunks where dataset=${PRICE} and chunk_key like ${year+":%"} order by chunk_key`;
    if(chunks.length!==32)throw Error("Incomplete year "+year);
-   for(const c of chunks){for(const b of c.payload.adjusted)priceBars.push(b);for(const b of c.payload.raw)if(monthSignals.has(b.date))raw.set(b.symbol+"|"+b.date,b.close);}
+   for(const c of chunks){for(const b of c.payload.adjusted)priceBars.push(b);for(const b of c.payload.raw){if(monthSignals.has(b.date))raw.set(b.symbol+"|"+b.date,b.close);if((b.symbol==="CELG"&&b.date==="2019-11-20")||(b.symbol==="BMY"&&b.date==="2019-11-21"))corporateRaw.set(b.symbol+"|"+b.date,b);}}
   }
   const ed=await claim("ed_statistical","ed-price-rank-walkforward-10y-v1");
   if(ed){try{
@@ -107,10 +108,13 @@ export async function runDecadeReplay(){
    audits.push({signalDate,members:universe.length,identity,filing,priced,eligible});frames.push({signalDate,tradeDate,members:universe,candidates});
   }
   const coverage={identityRepairs,identityRepairCount:identityRepairs.length,recoveredRevenueInputs:repairedGrowth.size,frames:audits,minIdentity:Math.min(...audits.map(a=>a.identity/a.members)),minEligible:Math.min(...audits.map(a=>a.eligible/a.members))};
+  const celg=corporateRaw.get("CELG|2019-11-20"),bmy=corporateRaw.get("BMY|2019-11-21");
+  if(!celg||!bmy)throw Error("Missing real raw corporate settlement prices");
+  const settlements:MergerSettlement[]=[{date:"2019-11-21",symbol:"CELG",lastDate:"2019-11-20",successor:"BMY",sharesPerShare:1,cashPerShare:50,rightsPerShare:1,rightsFirstTrade:2.30,rawLastClose:celg.close,rawSuccessorOpen:bmy.open,source:"https://www.sec.gov/Archives/edgar/data/14272/000114036119021048/ex99_1.htm",rightsSource:"https://www.sec.gov/Archives/edgar/data/14272/000001427220000082/bmy-20191231x10xk.htm"}];
   for(const [kind,protocol] of [["fundamental","buffy-pit-factor-proxy-10y-v1"],["hybrid","cliff-pit-factor-proxy-10y-v1"]] as const){
    if(!await ready())return {status:"partial",result};
    const id=await claim(kind,protocol);if(!id){result[kind]={status:"unchanged"};continue;}
-   try{const r=factorBacktest(frames,[...priceBars,...spy],dates,kind,10,.8);if(r.sessions!==dates.length||r.start!==START||r.end!==END)throw Error("Incomplete factor replay");await save(id,{...r,methodology:protocol,coverageAudit:coverage,limitations:[...r.limitations,"Historical issuer evidence required before each signal, filing cutoff previous calendar day.","Monthly 70/30 fixed hybrid unchanged; no optimization."]});result[kind]={status:"completed",sessions:r.sessions,metrics:r.metrics,minCoverage:r.minCoverage};}
+   try{const r=factorBacktest(frames,[...priceBars,...spy],dates,kind,10,.8,settlements);if(r.sessions!==dates.length||r.start!==START||r.end!==END)throw Error("Incomplete factor replay");await save(id,{...r,methodology:protocol,coverageAudit:coverage,limitations:[...r.limitations,"Historical issuer evidence required before each signal, filing cutoff previous calendar day.","Monthly 70/30 fixed hybrid unchanged; no optimization."]});result[kind]={status:"completed",sessions:r.sessions,metrics:r.metrics,minCoverage:r.minCoverage};}
    catch(e){await sql()`update training_runs set status='failed',error=${String(e).slice(0,1000)},result=${sql().json({coverageAudit:coverage} as never)},finished_at=now() where id=${id}`;result[kind]={status:"failed",error:String(e),minEligible:coverage.minEligible};}
   }
   return {status:"finished",result,aiCostUsd:0};
