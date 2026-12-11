@@ -45,3 +45,11 @@ export async function setBenchySettings(fd:FormData){
  await sql()`update training_settings set benchy_enabled=${fd.get("enabled")==="on"},benchy_frequency=${frequency},benchy_hour=${hour},benchy_minute=${minute},benchy_weekday=${weekday},benchy_monthday=${monthday},benchy_set_budget_usd=${budget},updated_at=now() where id`;
  revalidatePath("/training");revalidatePath("/benchy");
 }
+
+export async function reviewResearchCandidate(fd:FormData){
+ await requireBetaOwner();
+ const id=String(fd.get("id")??""),status=fd.get("status");
+ if(!/^[a-f0-9-]{36}$/i.test(id)||(status!=="reviewed"&&status!=="rejected"))throw Error("Invalid review");
+ await sql()`update research_hypotheses set status=${status},updated_at=now(),reason='Revisión humana registrada; no modifica producción' where id=${id}::uuid and status='review_ready'`;
+ revalidatePath("/training");
+}
