@@ -15,13 +15,17 @@ function ranks(a:number[]){
 }
 function corr(a:number[],b:number[]){const x=ranks(a),y=ranks(b),mx=mean(x),my=mean(y);let xy=0,xx=0,yy=0;for(let i=0;i<x.length;i++){const dx=x[i]-mx,dy=y[i]-my;xy+=dx*dy;xx+=dx*dx;yy+=dy*dy;}return xx&&yy?xy/Math.sqrt(xx*yy):null;}
 function rng(seed:number){return ()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};}
-export function referenceFactorStudy(bars:FactorBar[],spy:FactorBar[],members:(date:string)=>string[],start="2017-02-01",end="2026-12-08",minCoverage=.8){
+export function referenceFactorStudy(bars:FactorBar[],spy:FactorBar[],members:(date:string)=>string[],start="2017-02-01",end="2026-12-08",minCoverage=.8,horizon=1){
+ if(![1,5,20].includes(horizon))throw Error("Unsupported fixed horizon");
+ const protocol=horizon===1?FACTOR_PROTOCOL:"reference-price-factors-h"+horizon+"-v1";
  const sessions=spy.filter(b=>b.date<=end).sort((a,b)=>a.date.localeCompare(b.date)),dates=sessions.map(b=>b.date),idx=new Map(dates.map((d,i)=>[d,i]));
  const data=new Map<string,{o:Float64Array;c:Float64Array}>();
  for(const b of bars){const i=idx.get(b.date);if(i===undefined||!Number.isFinite(b.open)||!Number.isFinite(b.close)||b.open<=0||b.close<=0)continue;let a=data.get(b.symbol);if(!a){a={o:new Float64Array(dates.length),c:new Float64Array(dates.length)};data.set(b.symbol,a);}if(a.c[i])throw Error("Duplicate bar");a.o[i]=b.open;a.c[i]=b.close;}
  const daily:Daily[]=[];
- for(let i=252;i<dates.length;i++){
-  const date=dates[i];if(date<start)continue;
+ const first=dates.indexOf(start);if(first<252||dates.at(-1)!==end)throw Error("Incomplete reference calendar");
+ const cohorts=Math.floor((dates.length-first)/horizon);
+ for(let i=first;i+horizon<=dates.length;i+=horizon){
+  const date=dates[i];
   // Universe and signals use prior completed session. Never choose candidates using their outcome.
   const universe=members(dates[i-1]);
   const available:{symbol:string;score:number[];outcome:number|null}[]=[];
@@ -33,7 +37,8 @@ export function referenceFactorStudy(bars:FactorBar[],spy:FactorBar[],members:(d
    if(!valid)continue;
    const score=[c[i-21]/c[i-252]-1,c[i-1]/c[i-64]-1,1-c[i-1]/c[i-22],-Math.sqrt(Math.max(0,ss/63-(sum/63)**2))];
    if(!score.every(Number.isFinite))continue;
-   available.push({symbol,score,outcome:a.o[i]&&c[i]?c[i]/a.o[i]-1:null});
+   let complete=!!a.o[i];for(let j=i;j<i+horizon;j++)if(!c[j]){complete=false;break;}
+   available.push({symbol,score,outcome:complete?c[i+horizon-1]/a.o[i]-1:null});
   }
   const coverage=available.length/universe.length;if(coverage<minCoverage||available.length<100)throw Error("Reference feature coverage "+date+" "+coverage);
   // Complete-case diagnostics only: rank before labels, then audit absent outcomes. A missing selected return is NOT zero.
@@ -52,12 +57,12 @@ export function referenceFactorStudy(bars:FactorBar[],spy:FactorBar[],members:(d
   });
   daily.push({date,n:available.length,coverage,missingOutcomes:available.length-observed.length,fractionAboveMarket:observed.filter(r=>r.outcome!>market).length/observed.length,randomTopMean,signals});
  }
- if(!daily.length||daily[0].date!==start||daily.at(-1)!.date!==end||daily.length!==dates.filter(d=>d>=start).length)throw Error("Incomplete reference study");
+ if(!daily.length||daily[0].date!==start||daily.length!==cohorts)throw Error("Incomplete reference study");
  const summaries=FACTORS.map((f,j)=>{
   const x=daily.map(d=>d.signals[j]),a=x.map(s=>s.randomExcess),se=neweyWestSE(a),m=mean(a),p=se>0?Math.min(1,2*studentTUpperTail(Math.abs(m/se),a.length-1)):null;
   const ic=x.flatMap(s=>s.rankIC===null?[]:[s.rankIC]);
   return {...f,rankIC:ic.length?mean(ic):null,topMinusBottomBps:mean(x.map(s=>s.top-s.bottom))*10000,grossExcessBps:mean(x.map(s=>s.grossExcess))*10000,netExcessBps:mean(x.map(s=>s.netExcess))*10000,randomExcessBps:m*10000,p};
  });
  const adj=holm(summaries.map(s=>s.p));
- return {protocol:FACTOR_PROTOCOL,start,end,sessions:daily.length,observations:daily.reduce((n,d)=>n+d.n,0),minCoverage:Math.min(...daily.map(d=>d.coverage)),missingOutcomes:daily.reduce((n,d)=>n+d.missingOutcomes,0),meanFractionAboveMarket:mean(daily.map(d=>d.fractionAboveMarket)),factors:summaries.map((s,i)=>({...s,adjustedP:adj[i]})),daily,limitations:["Exploratory next-session open-to-close ranking diagnostics, not a portfolio backtest, no new holdout.","Same known universe, same top-quintile count, 32 fixed-seed random selections per date. Outcome missingness is audited; complete-case means are not executable returns.","Equal-weight intraday universe benchmark, not SPY. Net excess subtracts illustrative 20 bps round trip; random control shares that cost, so it cancels in the paired difference.","Price-only reference factors; not Qlib Alpha158, AQR QMJ, BAB, or full RD-Agent. Adjusted historical prices may contain retrospective vendor adjustments; ticker identity remains a limitation.","Jan 2016 warm-up limits evaluation to Feb 2017 onward. No parameter search or production promotion."]};
+ return {protocol,start,end:dates[first+cohorts*horizon-1],horizon,unusedTailSessions:dates.length-first-cohorts*horizon,sessions:daily.length,observations:daily.reduce((n,d)=>n+d.n,0),minCoverage:Math.min(...daily.map(d=>d.coverage)),missingOutcomes:daily.reduce((n,d)=>n+d.missingOutcomes,0),meanFractionAboveMarket:mean(daily.map(d=>d.fractionAboveMarket)),factors:summaries.map((s,i)=>({...s,adjustedP:adj[i]})),daily,limitations:["Exploratory "+horizon+"-session non-overlapping open-to-final-close ranking diagnostics, not a portfolio backtest, no new holdout.","Same known universe, same top-quintile count, 32 fixed-seed random selections per date. Outcome missingness is audited; complete-case means are not executable returns.","Equal-weight cohort universe benchmark, not SPY. Net excess subtracts illustrative 20 bps round trip per cohort; random control shares that cost, so it cancels in the paired difference.","Price-only reference factors; not Qlib Alpha158, AQR QMJ, BAB, or full RD-Agent. Adjusted historical prices may contain retrospective vendor adjustments; ticker identity remains a limitation.","Jan 2016 warm-up limits evaluation to Feb 2017 onward. No parameter search or production promotion."]};
 }
