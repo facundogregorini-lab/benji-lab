@@ -171,7 +171,8 @@ export async function aiCostForMonth(month: string,participantId?:string): Promi
   const technical=participantId?0:Number((await sql()<{c:number|null}[]>`select coalesce(sum(cost_usd),0) as c from public.technical_runs where to_char(created_at at time zone 'America/New_York','YYYY-MM')=${month}`)[0]?.c??0);
   const audit=participantId?0:Number((await sql()<{c:number|null}[]>`select coalesce(sum(cost_usd),0) as c from public.benchy_audits where to_char(audit_date,'YYYY-MM')=${month}`)[0]?.c??0);
   const ed=participantId?0:Number((await sql()<{c:number|null}[]>`select coalesce(sum(cost_usd),0) c from public.ed_runs where to_char(session_date,'YYYY-MM')=${month}`)[0]?.c??0);
-  return Number(r[0]?.c ?? 0)+technical+audit+ed;
+  const [pending]=await sql()<{c:number}[]>`select coalesce(sum((r.value->>'amount')::numeric),0)::float8 c from data_cache r where r.source='ai-budget-reservation-v1' and r.value->>'month'=${month} ${participantId?sql()`and r.value->>'participantId'=${participantId}`:sql()``} and not exists(select 1 from ai_usage u where u.response_id=r.value->>'responseId')`;
+  return Number(r[0]?.c ?? 0)+technical+audit+ed+Number(pending?.c??0);
 }
 
 export async function aiCostTotal(participantId: string, upTo?: string): Promise<number> {
