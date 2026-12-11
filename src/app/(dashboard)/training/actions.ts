@@ -36,3 +36,12 @@ export async function runTrainingNow(_previous:{message:string;ok:boolean}, _for
   return {message:"No se pudo completar el entrenamiento. Revisá el historial e intentá nuevamente.",ok:false};
  }
 }
+
+export async function setBenchySettings(fd:FormData){
+ await requireBetaOwner();
+ const frequency=String(fd.get("frequency")),time=String(fd.get("time")),budget=Number(fd.get("budget")),weekday=Number(fd.get("weekday")),monthday=Number(fd.get("monthday"));
+ if(!["daily","weekdays","weekly","monthly"].includes(frequency)||!/^([01]\d|2[0-3]):(00|15|30|45)$/.test(time)||!Number.isFinite(budget)||budget<0||budget>10||Math.abs(budget*100-Math.round(budget*100))>1e-6||!Number.isInteger(weekday)||weekday<0||weekday>6||!Number.isInteger(monthday)||monthday<1||monthday>28)throw Error("Configuración inválida");
+ const [hour,minute]=time.split(":").map(Number);
+ await sql()`update training_settings set benchy_enabled=${fd.get("enabled")==="on"},benchy_frequency=${frequency},benchy_hour=${hour},benchy_minute=${minute},benchy_weekday=${weekday},benchy_monthday=${monthday},benchy_set_budget_usd=${budget},updated_at=now() where id`;
+ revalidatePath("/training");revalidatePath("/benchy");
+}
