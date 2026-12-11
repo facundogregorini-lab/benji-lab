@@ -165,14 +165,16 @@ export async function getSnapshots(participantId: string) {
 // ---------------------------------------------------------------- costos IA
 
 export async function aiCostForMonth(month: string,participantId?:string): Promise<number> {
-  const r = await sql()<{ c: number | null }[]>`
-    select coalesce(sum(cost_usd), 0) as c from ai_usage
-    where to_char(occurred_at at time zone 'America/New_York', 'YYYY-MM') = ${month} and not is_mock ${participantId ? sql()`and participant_id=${participantId}` : sql()``}`;
-  const technical=participantId?0:Number((await sql()<{c:number|null}[]>`select coalesce(sum(cost_usd),0) as c from public.technical_runs where to_char(created_at at time zone 'America/New_York','YYYY-MM')=${month}`)[0]?.c??0);
-  const audit=participantId?0:Number((await sql()<{c:number|null}[]>`select coalesce(sum(cost_usd),0) as c from public.benchy_audits where to_char(audit_date,'YYYY-MM')=${month}`)[0]?.c??0);
-  const ed=participantId?0:Number((await sql()<{c:number|null}[]>`select coalesce(sum(cost_usd),0) c from public.ed_runs where to_char(session_date,'YYYY-MM')=${month}`)[0]?.c??0);
-  const [pending]=await sql()<{c:number}[]>`select coalesce(sum((r.value->>'amount')::numeric),0)::float8 c from data_cache r where r.source='ai-budget-reservation-v1' and r.value->>'month'=${month} ${participantId?sql()`and r.value->>'participantId'=${participantId}`:sql()``} and not exists(select 1 from ai_usage u where u.response_id=r.value->>'responseId')`;
-  return Number(r[0]?.c ?? 0)+technical+audit+ed+Number(pending?.c??0);
+  // One snapshot so a reservation moving to actual usage cannot be missed between reads.
+  const [row]=await sql()<{c:number}[]>`select (
+    coalesce((select sum(cost_usd) from ai_usage where to_char(occurred_at at time zone 'America/New_York','YYYY-MM')=${month} and not is_mock ${participantId?sql()`and participant_id=${participantId}`:sql()``}),0)
+    +coalesce((select sum((r.value->>'amount')::numeric) from data_cache r where r.source='ai-budget-reservation-v1' and r.value->>'month'=${month} ${participantId?sql()`and r.value->>'participantId'=${participantId}`:sql()``} and not exists(select 1 from ai_usage u where u.response_id=r.value->>'responseId')),0)
+    ${participantId?sql()``:sql()`
+    +coalesce((select sum(cost_usd) from technical_runs where to_char(created_at at time zone 'America/New_York','YYYY-MM')=${month}),0)
+    +coalesce((select sum(cost_usd) from benchy_audits where to_char(audit_date,'YYYY-MM')=${month}),0)
+    +coalesce((select sum(cost_usd) from ed_runs where to_char(session_date,'YYYY-MM')=${month}),0)`}
+  )::float8 c`;
+  return Number(row?.c??0);
 }
 
 export async function aiCostTotal(participantId: string, upTo?: string): Promise<number> {
