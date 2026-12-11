@@ -23,6 +23,9 @@ export async function GET(req:Request){
   const [prep]=await sql()<{status:string}[]>`select status from job_runs where job='prepare' and run_key=${today}`;if(prep?.status!=="succeeded")return NextResponse.json({skipped:"prepare pending"});
   const cutoff=previousTradingDay(await calendarAround(today),today);if(!cutoff)return NextResponse.json({skipped:"no previous session"});
   const result=await runAnalysis({runType:"daily",tradingDate:today,cutoffDate:cutoff,isScheduledRebalance:false,internalOnly:true,deadline:Date.now()+700000});
-  return NextResponse.json({ok:true,result});
+  const pending=Object.values(result).some(v=>v&&typeof v==="object"&&"pending" in v);
+  const failed=Object.values(result).some(v=>v&&typeof v==="object"&&("error" in v||("ok" in v&&v.ok===false)));
+  if(failed)console.error("[hybrid.analysis] failed",JSON.stringify(result).slice(0,1500));
+  return NextResponse.json({ok:!failed&&!pending,pending,result},{status:failed?500:pending?202:200});
  }catch(e){return NextResponse.json({ok:false,error:(e as Error).message},{status:500});}
 }

@@ -6,10 +6,6 @@
       "schedule": "0 11 * * 1-5"
     },
     {
-      "path": "/api/cron/analyze",
-      "schedule": "0 12 * * 1-5"
-    },
-    {
       "path": "/api/cron/monthly",
       "schedule": "30 12 * * 1-5"
     },
@@ -34,10 +30,6 @@
       "schedule": "*/15 * * * *"
     },
     {
-      "path": "/api/cron/hybrid",
-      "schedule": "55 13,14,16 * * 1-5"
-    },
-    {
       "path": "/api/cron/ed",
       "schedule": "40 12 * * 1-5"
     },
@@ -60,6 +52,14 @@
     {
       "path": "/api/cron/research",
       "schedule": "30 23 * * 1-5"
+    },
+    {
+      "path": "/api/cron/analyze",
+      "schedule": "0,10,20,30,40,50 12-20 * * 1-5"
+    },
+    {
+      "path": "/api/cron/hybrid",
+      "schedule": "5,15,25,35,45,55 13-20 * * 1-5"
     }
   ]
 }

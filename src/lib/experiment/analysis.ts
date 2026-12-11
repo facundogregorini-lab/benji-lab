@@ -6,10 +6,12 @@ import { getConfig, getCurrentExperiment, getLatestUniverse, getParticipants, ai
 import { buildScreen, compactScreenRow, decisionHistory, marketContext, portfolioContext } from "@/lib/intelligence/context";
 import { selectCandidates } from "@/lib/intelligence/screen";
 import { PROMPT_VERSION, systemPrompt } from "@/lib/agent/prompt";
-import { runInvestmentAgent, verifyModel } from "@/lib/agent/runner";
+import { reconcileAbandonedResponse, runInvestmentAgent, verifyModel } from "@/lib/agent/runner";
+import { workflowJournal } from "@/lib/agent/workflow-journal";
+import type { ToolContext } from "@/lib/agent/tools";
 import { mockAnalysis } from "@/lib/agent/mock";
 import type { Analysis } from "@/lib/agent/schema";
-import type { Pricing, Usage } from "@/lib/agent/pricing";
+import { costUsd, type Pricing, type Usage } from "@/lib/agent/pricing";
 import { evaluateProposals, type Proposal } from "@/lib/risk/engine";
 import { monthOf, nyDate } from "@/lib/calendar/time";
 import { getBroker } from "@/lib/brokers";
@@ -47,6 +49,8 @@ export function pricingFor(model: string): Pricing {
     source: "env OPENAI_PRICE_* (verificado en developers.openai.com/api/docs/pricing el 2026-12-09)",
   };
 }
+
+function fingerprintPortfolio(portfolio:unknown){return createHash("sha256").update(JSON.stringify(portfolio)).digest("hex");}
 
 export const clientOrderId = (decisionId: string, side: string) =>
   `aal-${createHash("sha256").update(`${decisionId}:${side}`).digest("hex").slice(0, 32)}`;
@@ -100,6 +104,7 @@ export function modelFor(p: Participant, config: ExperimentConfig) {
 
 /** Corre el análisis para cada participante IA activo (cada uno es independiente). */
 export async function runAnalysis(opts: AnalysisOptions) {
+  opts={...opts,deadline:opts.deadline??Date.now()+240_000};
   const token = randomUUID();
   const lock = await sql()`insert into data_cache (key,value,source,expires_at) values ('lock:agent-analysis', ${sql().json({token})}, 'analysis-lock', now()+interval '15 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
   if (!lock.length) return { skipped: "Ya hay un análisis en curso" };
@@ -110,26 +115,71 @@ export async function runAnalysis(opts: AnalysisOptions) {
 async function runAnalysisLocked(opts: AnalysisOptions): Promise<Record<string,unknown>> {
   const exp = await getCurrentExperiment();
   if (!exp) throw new Error("No hay experimento creado");
-  const {config}=await getConfig(exp.id);
+  const {config,version}=await getConfig(exp.id);
   const all=await getParticipants(exp.id);
-  const ais=eligibleAgents(all,config,opts.tradingDate).filter(p=>opts.internalOnly?isInternalAgent(p,config):!isInternalAgent(p,config));
+  let ais=eligibleAgents(all,config,opts.tradingDate).filter(p=>opts.internalOnly?isInternalAgent(p,config):!isInternalAgent(p,config));
   if(exp.status==="draft"&&opts.forceDryRun)ais.push(...all.filter(p=>p.slug==="ai-main"&&!ais.some(a=>a.id===p.id)));
   const days=opts.runType==="manual"?[]:await calendarAround(opts.tradingDate);
   if (!ais.length) throw new Error("No hay participantes IA");
+  // Only one paid workflow can be outstanding across invocations. The original
+  // run keeps its ID and reservation; another pipeline must not start new spend.
+  let [pending]=await sql()<{id:string;participant_id:string;trading_date:string;run_type:AnalysisOptions["runType"];dry_run:boolean;rebalance:boolean;settings_version:number;prompt_version:string}[]>`
+    select id,participant_id,trading_date,run_type,dry_run,settings_version,prompt_version,coalesce((agent_config->>'is_scheduled_rebalance')::boolean,false) rebalance
+    from agent_runs where experiment_id=${exp.id} and status='running' and agent_config->>'workflow_version'='2'
+    order by started_at limit 1`;
+  if(pending&&(pending.trading_date!==opts.tradingDate||pending.settings_version!==version||pending.prompt_version!==PROMPT_VERSION||(!pending.dry_run&&(config.kill_switch||flags.hardKillSwitch()||!config.agent_enabled)))){
+    const settled=await settleAbandonedWorkflow(pending,opts.deadline??Date.now()+120_000);
+    if(!settled)return {skipped:"Respuesta anterior sin conciliación; no se inicia gasto adicional"};
+    pending=undefined as unknown as typeof pending;
+  }
+  if(!opts.forceDryRun&&(config.kill_switch||flags.hardKillSwitch()||!config.agent_enabled))return {skipped:"Agentes pausados"};
+  const candidateCount=ais.length;
+  if(pending){
+    if(!ais.some(a=>a.id===pending.participant_id))return {skipped:"Otra cartera tiene un análisis pendiente"};
+    if(opts.runType==="manual"&&pending.run_type!=="manual")return {skipped:"Hay una ejecución programada pendiente"};
+    ais=ais.filter(a=>a.id===pending.participant_id);
+  }
   const results: Record<string, unknown> = {};
   for (const ai of ais) {
     try {
       if(opts.deadline&&Date.now()>opts.deadline-90_000){results[ai.slug]={ok:false,error:"Presupuesto de tiempo agotado; reintentar rutina"};continue;}
       const c=configForAgent(ai,config);
       const rebalance=opts.runType==="manual"?opts.isScheduledRebalance:isRebalanceDay(days,opts.tradingDate,c.rebalance_frequency,ai.start_date);
-      if(opts.runType!=="manual"&&!rebalance&&c.analysis_frequency==="weekly_only"){results[ai.slug]={skipped:"Análisis sólo en rebalanceo"};continue;}
-      const localOpts={...opts,runType:opts.runType==="manual"?"manual" as const:rebalance?"weekly" as const:"daily" as const,isScheduledRebalance:rebalance};
+      if(!pending&&opts.runType!=="manual"&&!rebalance&&c.analysis_frequency==="weekly_only"){results[ai.slug]={skipped:"Análisis sólo en rebalanceo"};continue;}
+      const localOpts=pending?{...opts,runType:pending.run_type,forceDryRun:pending.dry_run,isScheduledRebalance:pending.rebalance}:{...opts,runType:opts.runType==="manual"?"manual" as const:rebalance?"weekly" as const:"daily" as const,isScheduledRebalance:rebalance};
       results[ai.slug] = isInternalAgent(ai,config) ? await runAnalysisFor(ai,localOpts) : flags.mocksAllowed()&&!flags.hasAlpaca()&&ai.slug==="ai-main" ? await runAnalysisFor(ai,localOpts) : await withParticipantAccount(ai,config,()=>runAnalysisFor(ai,localOpts));
+      const outcome=results[ai.slug];if(outcome&&typeof outcome==="object"&&"pending" in outcome)break;
     } catch (e) {
       results[ai.slug] = { error: (e as Error).message };
     }
   }
+  if(pending&&(candidateCount>1||pending.run_type==="manual")&&!Object.values(results).some(v=>v&&typeof v==="object"&&"pending" in v))results._continuation={pending:true,stopReason:"scheduled_agents_remaining"};
   return results;
+}
+
+async function settleAbandonedWorkflow(run:{id:string;participant_id:string},deadline:number):Promise<boolean>{
+  const [step]=await sql()<{state:string;response_id:string|null}[]>`
+    select (value->>'payload')::jsonb->>'state' as state,(value->>'payload')::jsonb->>'id' as response_id
+    from data_cache where source='agent-workflow-v2' and key like ${"agent-workflow:"+run.id+":%"}
+      and (value->>'payload')::jsonb->>'state' in ('submitting','accepted') order by fetched_at desc limit 1`;
+  if(step?.state==="submitting"||step?.state==="accepted"&&!step.response_id){
+    await sql()`update agent_runs set error='uncertain_submission_requires_reconciliation' where id=${run.id} and status='running'`;
+    return false;
+  }
+  try{
+    if(step?.response_id){
+      const r=await reconcileAbandonedResponse(step.response_id,deadline);
+      const p=pricingFor(r.model);const u=r.usage;const c=costUsd(u,p);
+      await sql()`insert into ai_usage (run_id,participant_id,model,response_id,input_tokens,cached_tokens,cache_write_tokens,output_tokens,reasoning_tokens,cost_usd,pricing)
+        values (${run.id},${run.participant_id},${r.model},${r.id},${u.input_tokens},${u.cached_tokens},${u.cache_write_tokens},${u.output_tokens},${u.reasoning_tokens},${c},${sql().json(p as never)}) on conflict(response_id) do nothing`;
+    }
+    await sql()`update agent_runs set status='failed',error='Workflow expired or configuration changed; no orders submitted',finished_at=now(),
+      agent_config=agent_config || ${sql().json({workflow_pending:false,workflow_abandoned:true} as never)}::jsonb,
+      cost_usd=(select coalesce(sum(cost_usd),0) from ai_usage where run_id=${run.id}),
+      response_ids=coalesce((select array_agg(response_id order by id) from ai_usage where run_id=${run.id}),ARRAY[]::text[])
+      where id=${run.id} and status='running'`;
+    return true;
+  }catch(e){await logError("analysis.reconcile",e,{runId:run.id});return false;}
 }
 
 export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
@@ -148,8 +198,16 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
 
   // Presupuesto mensual estricto.
   const spent = await aiCostForMonth(monthOf(nyDate()));
-  const remaining = Math.min(config.budget.monthly_limit_usd - spent,profile ? profile.monthly_limit_usd-await aiCostForMonth(monthOf(nyDate()),ai.id):Infinity);
-  if (!useMockAgent && remaining <= 0.01) {
+  let remaining = Math.min(config.budget.monthly_limit_usd - spent,profile ? profile.monthly_limit_usd-await aiCostForMonth(monthOf(nyDate()),ai.id):Infinity);
+  const [existing]=await sql()<{id:string;status:string;dry_run:boolean;settings_version:number;prompt_version:string;agent_config:Record<string,unknown>}[]>`
+    select id,status,dry_run,settings_version,prompt_version,agent_config from agent_runs where participant_id=${ai.id} and trading_date=${opts.tradingDate} and run_type=${opts.runType} and agent_config->>'workflow_version'='2' and (status='running' or (${opts.runType!=="manual"} and status='failed' and dry_run=${dryRun})) order by started_at desc limit 1`;
+  if(existing?.status==="failed")return {runId:existing.id,ok:false,stopReason:"terminal_workflow_failure_no_automatic_resubmit"};
+  if(existing){
+    if(existing.dry_run!==dryRun||existing.settings_version!==settingsVersion||existing.prompt_version!==PROMPT_VERSION)return {runId:existing.id,pending:true,stopReason:"workflow_configuration_changed_review_required"};
+    remaining=Number(existing.agent_config.budget_at_start);
+    if(!Number.isFinite(remaining)||remaining<=0)throw Error("Invalid persisted workflow budget");
+  }
+  if (!existing && !useMockAgent && remaining <= 0.01) {
     await sql()`insert into agent_runs (experiment_id, participant_id, run_type, trading_date, status, is_mock, dry_run, model_requested, prompt_version, agent_config, settings_version, skip_reason, finished_at)
       values (${exp.id}, ${ai.id}, ${opts.runType}, ${opts.tradingDate}, 'skipped', ${isMock}, ${dryRun}, ${config.model}, ${PROMPT_VERSION}, ${sql().json({})}, ${settingsVersion}, ${`Presupuesto mensual agotado (${spent.toFixed(2)} USD)`}, now())
       on conflict do nothing`;
@@ -161,6 +219,8 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   const weekly = opts.runType === "weekly" || opts.runType === "manual";
   const effort = weekly ? config.reasoning_effort_weekly : config.reasoning_effort_daily;
   const agentConfig = {
+    workflow_version: 2,
+    budget_at_start: remaining,
     reasoning_effort: effort,
     research:config.research,
     max_input_tokens:config.agent.max_input_tokens,
@@ -180,7 +240,7 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   };
 
   // Registro idempotente del análisis (índice único por participante/tipo/día).
-  const ins = await sql()<{ id: string }[]>`
+  const ins = existing ? [{id:existing.id}] : await sql()<{ id: string }[]>`
     insert into agent_runs (experiment_id, participant_id, run_type, trading_date, is_mock, dry_run, model_requested, prompt_version, agent_config, settings_version, data_cutoff)
     values (${exp.id}, ${ai.id}, ${opts.runType}, ${opts.tradingDate}, ${isMock}, ${dryRun}, ${useMockAgent ? "MOCK-rules" : config.model}, ${PROMPT_VERSION},
       ${sql().json(agentConfig)}, ${settingsVersion}, now())
@@ -189,10 +249,10 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   const runId = ins[0].id;
 
   try {
-    return await analyze(runId, exp.id, ai, config, settingsVersion, opts, { dryRun, isMock, useMockAgent, remaining, agentConfig });
+    return await analyze(runId, exp.id, ai, config, settingsVersion, opts, { dryRun, isMock, useMockAgent, remaining, agentConfig, resumed:!!existing });
   } catch (e) {
     await logError("analysis", e, { runId });
-    await sql()`update agent_runs set status = 'failed', error = ${(e as Error).message.slice(0, 4000)}, finished_at = now() where id = ${runId}`;
+    await sql()`update agent_runs set status = 'failed', error = ${(e as Error).message.slice(0, 4000)}, finished_at = now() where id = ${runId} and status='running'`;
     throw e;
   }
 }
@@ -204,7 +264,7 @@ async function analyze(
   config: ExperimentConfig,
   settingsVersion: number,
   opts: AnalysisOptions,
-  f: { dryRun: boolean; isMock: boolean; useMockAgent: boolean; remaining: number; agentConfig: Record<string, unknown> & { max_tool_calls: number; max_output_tokens: number; candidates: number; reasoning_effort: string } },
+  f: { dryRun: boolean; isMock: boolean; useMockAgent: boolean; remaining: number; resumed:boolean; agentConfig: Record<string, unknown> & { max_tool_calls: number; max_output_tokens: number; candidates: number; reasoning_effort: string } },
 ) {
   const universe = await getLatestUniverse(opts.cutoffDate);
   if (!universe) throw new Error("No universe available at the data cutoff");
@@ -247,9 +307,20 @@ async function analyze(
     previous_decisions: history,
     budget: { remaining_month_usd: Math.round(f.remaining * 100) / 100 },
   };
-  const inputJson = JSON.stringify(snapshot);
-  const inputHash = createHash("sha256").update(inputJson).digest("hex");
-  await sql()`update agent_runs set input_snapshot = ${sql().json(snapshot as never)}, input_hash = ${inputHash} where id = ${runId}`;
+  const journal=workflowJournal(runId);
+  let inputJson=JSON.stringify(snapshot);
+  let toolContext:ToolContext={cutoffDate:opts.cutoffDate,cutoffTs:snapshot.data_cutoff.news_until,participantId:ai.id,screen,names,fundamentals,prices,portfolio:portfolioPublic};
+  const persisted=await journal.get("input");
+  if(persisted){
+    const saved=JSON.parse(persisted) as {inputJson:string;context:Omit<ToolContext,"names"|"fundamentals"|"prices">&{names:[string,string][];fundamentals:Array<[string,ToolContext["fundamentals"] extends Map<string,infer V>?V:never]>;prices:Array<[string,{close:number;date:string}]>}};
+    inputJson=saved.inputJson;
+    toolContext={...saved.context,names:new Map(saved.context.names),fundamentals:new Map(saved.context.fundamentals),prices:new Map(saved.context.prices)};
+    if(toolContext.cutoffDate!==opts.cutoffDate||toolContext.participantId!==ai.id)throw Error("Workflow snapshot identity mismatch");
+  }else{
+    await journal.put("input",JSON.stringify({inputJson,context:{...toolContext,names:[...names],fundamentals:[...fundamentals],prices:[...prices]}}));
+  }
+  const inputHash=createHash("sha256").update(inputJson).digest("hex");
+  await sql()`update agent_runs set input_snapshot=${sql().json(JSON.parse(inputJson) as never)},input_hash=${inputHash} where id=${runId} and input_hash is null`;
 
   const limits = {
     maxPosition: config.risk.max_position_weight,
@@ -274,8 +345,7 @@ async function analyze(
     modelResolved = "MOCK-rules";
     stopReason = "mock";
   } else {
-    const check = await verifyModel(config.model);
-    if (!check.ok) throw new Error(`Modelo '${config.model}' no disponible en la cuenta de OpenAI: ${check.error}`);
+    if(!f.resumed){const check=await verifyModel(config.model);if(!check.ok)throw new Error(`Modelo '${config.model}' no disponible en la cuenta de OpenAI: ${check.error}`);}
     const r = await runInvestmentAgent({
       model: config.model,
       instructions: (hybrid?HYBRID_POLICY+"\n\n":"")+systemPrompt({ runType: opts.runType, isScheduledRebalance: opts.isScheduledRebalance, limits, riskModes:{position:config.risk.position_limit_mode,sector:config.risk.sector_limit_mode,count:config.risk.count_limit_mode}, mandate:profileFor(ai,config)?.risk_profile ? ({"conservative":"Perfil conservador: priorizá preservación de capital, diversificación y menor volatilidad.","moderate":"Perfil moderado: equilibrá crecimiento, diversificación y riesgo de pérdida.","aggressive":"Perfil arriesgado: aceptá mayor volatilidad buscando crecimiento, sin incumplir límites de riesgo."}[profileFor(ai,config)!.risk_profile!] + "\n" + profileFor(ai,config)!.mandate) : profileFor(ai,config)?.mandate }),
@@ -290,7 +360,19 @@ async function analyze(
       pricing: pricingFor(config.model),
       cacheKey: `aal-${ai.id}`,
       committeeReview: (opts.runType === "weekly" || opts.runType === "manual") && env().AI_COMMITTEE_ENABLED === "true",
-      toolContext: { cutoffDate: opts.cutoffDate, cutoffTs: snapshot.data_cutoff.news_until, participantId: ai.id, screen, names, fundamentals, prices, portfolio: portfolioPublic },
+      toolContext,
+      journal,
+      onAccepted:async(id)=>{
+        await sql()`update agent_runs set agent_config=agent_config || ${sql().json({background_response_id:id} as never)}::jsonb where id=${runId} and status='running'`;
+      },
+      beforePaidRequest:async(worstCaseCost)=>{
+        const latest=await getConfig(experimentId);
+        if(latest.version!==settingsVersion||(!f.dryRun&&(latest.config.kill_switch||flags.hardKillSwitch()||!latest.config.agent_enabled)))throw Error("Workflow configuration changed or paused");
+        const total=await aiCostForMonth(monthOf(nyDate()));
+        const profile=profileFor(ai,latest.config);
+        const available=Math.min(latest.config.budget.monthly_limit_usd-total,profile?profile.monthly_limit_usd-await aiCostForMonth(monthOf(nyDate()),ai.id):Infinity);
+        if(worstCaseCost>available)throw Error("Monthly budget insufficient before submission");
+      },
       deadline: opts.deadline,
       onCheckpoint: async (progress) => {
         await sql()`update agent_runs set model_resolved = ${progress.modelResolved},
@@ -298,7 +380,7 @@ async function analyze(
           input_tokens = ${progress.usage.input_tokens}, cached_tokens = ${progress.usage.cached_tokens},
           cache_write_tokens = ${progress.usage.cache_write_tokens}, output_tokens = ${progress.usage.output_tokens},
           reasoning_tokens = ${progress.usage.reasoning_tokens}, cost_usd = ${progress.costUsd}
-          where id = ${runId} and status = 'running'`;
+          where id = ${runId} and status = 'running' and coalesce(cost_usd,0)<=${progress.costUsd}`;
       },
       onUsage: async (responseId, model, u, c) => {
         await sql()`insert into ai_usage (run_id, participant_id, model, response_id, input_tokens, cached_tokens, cache_write_tokens, output_tokens, reasoning_tokens, cost_usd, pricing)
@@ -324,42 +406,41 @@ async function analyze(
       input_tokens = ${usage?.input_tokens ?? 0}, cached_tokens = ${usage?.cached_tokens ?? 0}, cache_write_tokens = ${usage?.cache_write_tokens ?? 0},
       output_tokens = ${usage?.output_tokens ?? 0}, reasoning_tokens = ${usage?.reasoning_tokens ?? 0}, cost_usd = ${cost},
       error = ${error}, finished_at = now()
-    where id = ${runId}`;
+    where id = ${runId} and status='running'`;
+  const preserveChargedUsage=async()=>{
+    if(f.useMockAgent)return;
+    await sql()`update agent_runs set cost_usd=(select coalesce(sum(cost_usd),0) from ai_usage where run_id=${runId}),
+      input_tokens=(select coalesce(sum(input_tokens),0) from ai_usage where run_id=${runId}),
+      output_tokens=(select coalesce(sum(output_tokens),0) from ai_usage where run_id=${runId}),
+      cached_tokens=(select coalesce(sum(cached_tokens),0) from ai_usage where run_id=${runId}),
+      cache_write_tokens=(select coalesce(sum(cache_write_tokens),0) from ai_usage where run_id=${runId}),
+      reasoning_tokens=(select coalesce(sum(reasoning_tokens),0) from ai_usage where run_id=${runId}),
+      response_ids=coalesce((select array_agg(response_id order by id) from ai_usage where run_id=${runId}),ARRAY[]::text[])
+      where id=${runId}`;
+  };
 
+  if(!analysis&&stopReason.startsWith("background_pending:")){
+    await sql()`update agent_runs set error=${stopReason},agent_config=agent_config || ${sql().json({workflow_pending:true} as never)}::jsonb where id=${runId} and status='running'`;
+    return {runId,pending:true,stopReason};
+  }
   if (!analysis) {
     await runUpdate("failed", `Análisis inválido o incompleto: ${stopReason}`);
+    await preserveChargedUsage();
     return { runId, ok: false, stopReason, validationErrors };
   }
 
+  if(opts.deadline&&Date.now()+90_000>=opts.deadline){
+    await sql()`update agent_runs set error='background_pending:finalization' where id=${runId} and status='running'`;
+    return {runId,pending:true,stopReason:"background_pending:finalization"};
+  }
+  if(!f.dryRun&&nyDate()!==opts.tradingDate){await runUpdate("failed","Workflow finished outside its original trading date");return {runId,ok:false,stopReason:"stale_trading_date"};}
+  if(f.resumed&&fingerprintPortfolio(toolContext.portfolio)!==fingerprintPortfolio(portfolioPublic)){await runUpdate("failed","Portfolio changed while workflow was pending");return {runId,ok:false,stopReason:"portfolio_changed"};}
   if(hybrid&&analysis.decisions.some(d=>d.action==="buy"&&!technical?.[d.symbol.toUpperCase()])){await runUpdate("failed","Compra híbrida sin evidencia técnica al corte");return {runId,ok:false,stopReason:"missing_technical_evidence"};}
   let effectiveRisk:ReturnType<typeof resolveRisk>;
   try { effectiveRisk=resolveRisk(config.risk,analysis.risk_policy,universe.members.length); }
   catch(e) { validationErrors=[(e as Error).message]; analysis=null; await runUpdate("failed","Política de riesgo inválida"); return {runId,ok:false,validationErrors}; }
-  await sql()`update agent_runs set agent_config=agent_config || ${sql().json({effective_risk:effectiveRisk} as never)}::jsonb where id=${runId}`;
-
-  // Decisiones (inmutables) + revisiones de tesis.
-  const decisionIds = new Map<string, string>();
-  for (const d of analysis.decisions) {
-    const symbol = d.symbol.toUpperCase();
-    const px = prices.get(symbol);
-    const cur = portfolio.positions.find((p) => p.symbol === symbol)?.weight ?? 0;
-    const [row] = await sql()<{ id: string }[]>`
-      insert into decisions (run_id, participant_id, trading_date, symbol, action, target_weight, current_weight, reference_price, reference_price_as_of,
-        thesis, intrinsic_value_low, intrinsic_value_high, valuation_method, uncertainty, conviction, risks, horizon, invalidation_conditions,
-        sources, extraordinary, extraordinary_reason, is_mock, dry_run)
-      values (${runId}, ${ai.id}, ${opts.tradingDate}, ${symbol}, ${d.action}, ${d.target_weight}, ${cur}, ${px?.close ?? null}, ${px ? `${px.date}T21:00:00Z` : null},
-        ${d.thesis}, ${d.intrinsic_value_low}, ${d.intrinsic_value_high}, ${d.valuation_method}, ${d.uncertainty}, ${d.conviction},
-        ${sql().json({ risks: d.risks, opportunity_cost: d.opportunity_cost } as never)}, ${d.horizon}, ${sql().json(d.invalidation_conditions)},
-        ${sql().json(d.sources)}, ${d.extraordinary}, ${d.extraordinary_reason}, ${f.isMock}, ${f.dryRun})
-      returning id`;
-    decisionIds.set(symbol, row.id);
-  }
-  for (const t of analysis.thesis_reviews) {
-    await sql()`insert into thesis_reviews (run_id, participant_id, decision_id, symbol, verdict, explanation, factors, lesson)
-      values (${runId}, ${ai.id}, ${t.decision_reference && /^[0-9a-f-]{36}$/.test(t.decision_reference) ? t.decision_reference : null},
-        ${t.symbol.toUpperCase()}, ${t.verdict}, ${t.explanation}, ${sql().json(t.factors)}, ${t.lesson})`.catch(async (e) => logError("thesis_review", e, { runId }));
-  }
-
+  const acceptedAnalysis=analysis;
+  const decisionIds = new Map(acceptedAnalysis.decisions.map(d=>[d.symbol.toUpperCase(),randomUUID()]));
   // Motor de riesgo determinístico.
   const proposalSymbols = analysis.decisions.map((d) => d.symbol.toUpperCase());
   const priceMap = new Map<string, number>();
@@ -395,17 +476,44 @@ async function analyze(
   });
 
   let ordersCreated = 0;
+  // All decisions, risk evaluations, pending paper orders and terminal status commit together.
+  await sql().begin(async tx=>{
+    const [locked]=await tx<{status:string}[]>`select status from agent_runs where id=${runId} for update`;
+    if(locked?.status!=="running")throw Error("Workflow already finalized");
+    const [latest]=await tx<{version:number}[]>`select version from settings_versions where experiment_id=${experimentId} order by version desc limit 1`;
+    if(latest?.version!==settingsVersion)throw Error("Settings changed before finalization");
+    await tx`update agent_runs set agent_config=agent_config || ${tx.json({effective_risk:effectiveRisk,workflow_pending:false} as never)}::jsonb where id=${runId}`;
+  for (const d of acceptedAnalysis.decisions) {
+    const symbol = d.symbol.toUpperCase();
+    const px = prices.get(symbol);
+    const cur = portfolio.positions.find((p) => p.symbol === symbol)?.weight ?? 0;
+    await tx`
+      insert into decisions (id, run_id, participant_id, trading_date, symbol, action, target_weight, current_weight, reference_price, reference_price_as_of,
+        thesis, intrinsic_value_low, intrinsic_value_high, valuation_method, uncertainty, conviction, risks, horizon, invalidation_conditions,
+        sources, extraordinary, extraordinary_reason, is_mock, dry_run)
+      values (${decisionIds.get(symbol)!}, ${runId}, ${ai.id}, ${opts.tradingDate}, ${symbol}, ${d.action}, ${d.target_weight}, ${cur}, ${px?.close ?? null}, ${px ? `${px.date}T21:00:00Z` : null},
+        ${d.thesis}, ${d.intrinsic_value_low}, ${d.intrinsic_value_high}, ${d.valuation_method}, ${d.uncertainty}, ${d.conviction},
+        ${tx.json({ risks: d.risks, opportunity_cost: d.opportunity_cost } as never)}, ${d.horizon}, ${tx.json(d.invalidation_conditions)},
+        ${tx.json(d.sources)}, ${d.extraordinary}, ${d.extraordinary_reason}, ${f.isMock}, ${f.dryRun})
+      `;
+  }
+  for (const t of acceptedAnalysis.thesis_reviews) {
+    await tx`insert into thesis_reviews (run_id, participant_id, decision_id, symbol, verdict, explanation, factors, lesson)
+      values (${runId}, ${ai.id}, (select id from decisions where id::text=${t.decision_reference??''} and participant_id=${ai.id} limit 1),
+        ${t.symbol.toUpperCase()}, ${t.verdict}, ${t.explanation}, ${tx.json(t.factors)}, ${t.lesson})`;
+  }
+
   for (const ev of risk.evaluations) {
-    const [re] = await sql()<{ id: string }[]>`
+    const [re] = await tx<{ id: string }[]>`
       insert into risk_evaluations (decision_id, run_id, settings_version, approved, side, proposed_notional, approved_notional, approved_qty, reasons, checks)
       values (${ev.decisionId}, ${runId}, ${settingsVersion}, ${ev.approved}, ${ev.side}, ${Math.round(ev.proposedNotional * 100) / 100},
-        ${ev.order?.notional ?? null}, ${ev.order?.qty ?? null}, ${sql().json(ev.reasons as never)}, ${sql().json(ev.checks as never)})
+        ${ev.order?.notional ?? null}, ${ev.order?.qty ?? null}, ${tx.json(ev.reasons as never)}, ${tx.json(ev.checks as never)})
       returning id`;
     if (ev.order && !f.dryRun) {
       const o = ev.order;
       // Compras fraccionables: por monto (notional). Ventas y no fraccionables: por cantidad.
       const byQty = o.side === "sell" || !(fractionable.get(o.symbol) ?? false);
-      await sql()`insert into orders (experiment_id, participant_id, decision_id, risk_evaluation_id, client_order_id, broker, symbol, side,
+      await tx`insert into orders (experiment_id, participant_id, decision_id, risk_evaluation_id, client_order_id, broker, symbol, side,
           notional, qty, reference_price, status, is_mock)
         values (${experimentId}, ${ai.id}, ${o.decisionId}, ${re.id}, ${clientOrderId(o.decisionId, o.side)}, ${f.dryRun ? "dry_run" : internal?"internal_paper":getBroker().id},
           ${o.symbol}, ${o.side}, ${byQty ? null : o.notional}, ${byQty ? o.qty : null}, ${o.price}, ${f.dryRun ? "dry_run" : "pending"}, ${f.isMock})
@@ -414,7 +522,11 @@ async function analyze(
     }
   }
 
-  await runUpdate("succeeded", null);
+    await tx`update agent_runs set status='succeeded',model_resolved=${modelResolved},output=${tx.json((rawOutput??null) as never)},output_valid=true,
+      validation_errors=${tx.json((validationErrors??null) as never)},tool_calls=${tx.json(toolCalls as never)},response_ids=${responseIds},
+      input_tokens=${usage?.input_tokens??0},cached_tokens=${usage?.cached_tokens??0},cache_write_tokens=${usage?.cache_write_tokens??0},
+      output_tokens=${usage?.output_tokens??0},reasoning_tokens=${usage?.reasoning_tokens??0},cost_usd=${cost},error=null,finished_at=now() where id=${runId}`;
+  });
   return {
     runId,
     ok: true,
