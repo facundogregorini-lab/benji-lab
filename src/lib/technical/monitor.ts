@@ -100,20 +100,30 @@ export async function monitorJohn(now=new Date(),s?:TechnicalSettings,deadline=D
  if(!s.monitoring_enabled)return {skipped:"John pausado"};
  const exp=await getCurrentExperiment();if(!exp||exp.status!=="active")return {skipped:"Experimento no activo"};
  const {config}=await getConfig(exp.id);if(config.kill_switch)return {skipped:"kill switch"};
+ const window=await technicalWindow(s.frequency,now);
+ let created:{id:string;signal:string;barEnd:string;aiRequested:boolean;mode:string}|null=null;
+ let skipped=window?"Vela ya registrada":"Fuera de ventana de velas completas";
+ // Capture every eligible new candle before servicing the review queue.
+ if(window){
+  const exists=await sql()`select 1 from technical_runs where agent_id=${s.id} and frequency=${s.frequency} and bar_end=${window.barEnd}`;
+  if(!exists.length){
+   const history=await technicalHistory(s.frequency,now);
+   if(history){
+    const features=indicators(history.bars),structural=indicators(history.daily),signal=technicalSignal(features,structural);
+    const payload={version:"john-v1.0",symbol:"SPY",frequency:s.frequency,barEnd:history.barEnd,feed:history.feed,features,structural,recent:history.bars.slice(-40),policy:{mandate:s.mandate,risk_profile:s.risk_profile,max_exposure:Number(s.max_exposure),model:s.model,effort:s.reasoning_effort},signal};
+    const prior=await sql()<{signal:string}[]>`select signal from technical_runs where agent_id=${s.id} and frequency=${s.frequency} and bar_end<${history.barEnd} order by bar_end desc limit 1`;
+    const event=s.frequency==="hourly"||window.isFinal||(signal!=="hold"&&signal!==prior[0]?.signal);
+    const [row]=await sql()<{id:string}[]>`insert into technical_runs(agent_id,frequency,bar_end,indicators,signal,ai_status) values(${s.id},${s.frequency},${history.barEnd},${sql().json(payload as never)},${signal},${s.ai_enabled&&event?"pending":"not_requested"}) on conflict(agent_id,frequency,bar_end) do nothing returning id`;
+    if(row)created={id:row.id,signal,barEnd:history.barEnd,aiRequested:s.ai_enabled&&event,mode:"internal_paper"};
+   }else skipped="Sin vela completa nueva en sesión";
+  }
+ }
  const [unfinished]=await sql()<{id:string;indicators:object;signal:string;bar_end:string}[]>`select id,indicators,signal,bar_end::text from technical_runs where agent_id=${s.id} and frequency=${s.frequency} and ai_status in ('pending','busy','reserved') order by case ai_status when 'reserved' then 0 else 1 end,bar_end desc limit 1`;
- if(unfinished){const resumed=await review(unfinished.id,s,unfinished.indicators,unfinished.signal,deadline);return {id:unfinished.id,barEnd:unfinished.bar_end,resumed};}
- const window=await technicalWindow(s.frequency,now);if(!window)return {skipped:"Fuera de ventana de velas completas"};
- const exists=await sql()`select 1 from technical_runs where agent_id=${s.id} and frequency=${s.frequency} and bar_end=${window.barEnd}`;if(exists.length)return {skipped:"Vela ya registrada"};
- const history=await technicalHistory(s.frequency,now);if(!history)return {skipped:"Sin vela completa nueva en sesión"};
- const features=indicators(history.bars),structural=indicators(history.daily);
- const signal=technicalSignal(features,structural);
- const payload={version:"john-v1.0",symbol:"SPY",frequency:s.frequency,barEnd:history.barEnd,feed:history.feed,features,structural,recent:history.bars.slice(-40),policy:{mandate:s.mandate,risk_profile:s.risk_profile,max_exposure:Number(s.max_exposure),model:s.model,effort:s.reasoning_effort},signal};
- const prior=await sql()<{signal:string}[]>`select signal from technical_runs where agent_id=${s.id} and frequency=${s.frequency} and bar_end<${history.barEnd} order by bar_end desc limit 1`;
- const event=s.frequency==="hourly"||window.isFinal||(signal!=="hold"&&signal!==prior[0]?.signal);
- const [row]=await sql()<{id:string}[]>`insert into technical_runs(agent_id,frequency,bar_end,indicators,signal,ai_status) values(${s.id},${s.frequency},${history.barEnd},${sql().json(payload as never)},${signal},${s.ai_enabled&&event?"pending":"not_requested"}) on conflict(agent_id,frequency,bar_end) do nothing returning id`;
- if(!row)return {skipped:"Vela ya registrada"};
- const reviewResult=s.ai_enabled&&event?await review(row.id,s,payload,signal,deadline):null;
- return {id:row.id,signal,barEnd:history.barEnd,aiRequested:s.ai_enabled&&event,review:reviewResult,mode:"internal_paper"};
+ if(unfinished){
+  const resumed=await review(unfinished.id,s,unfinished.indicators,unfinished.signal,deadline);
+  return {...(created??{id:unfinished.id,barEnd:unfinished.bar_end}),review:resumed,reviewId:unfinished.id};
+ }
+ return created??{skipped};
 }
 export async function runJohnBacktest(){
  const bars=await dailyHistory("2016-01-01",new Date(Date.now()-16*60000));
