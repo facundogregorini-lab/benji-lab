@@ -71,9 +71,10 @@ export async function runIdentityHistory(maxChunks=3){
   const started=Date.now();
   for(const t of tasks){
    if(Date.now()-started>200000||!await ready())break;
-   const url="https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/"+t.chunk_key+"_form345.zip";
+   let url="https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/"+t.chunk_key+"_form345.zip";
    try{
-    const response=await fetchWithRetry(url,{headers:{"User-Agent":ua,Accept:"application/zip"}},{limiter,timeoutMs:30000,retries:1});
+    let response=await fetchWithRetry(url,{headers:{"User-Agent":ua,Accept:"application/zip"}},{limiter,timeoutMs:30000,retries:1});
+    if(response.status===404){await response.body?.cancel();url="https://www.sec.gov/files/datastandardsinnovation/data/insider-transactions-data-sets/"+t.chunk_key+"_form345.zip";response=await fetchWithRetry(url,{headers:{"User-Agent":ua,Accept:"application/zip"}},{limiter,timeoutMs:30000,retries:1});}
     if(!response.ok)throw Error("SEC HTTP "+response.status);
     const declared=Number(response.headers.get("content-length")??0);if(declared>32*1024*1024)throw Error("Archive too large");
     const bytes=Buffer.from(await response.arrayBuffer());if(bytes.length>32*1024*1024)throw Error("Archive too large");
