@@ -4,7 +4,8 @@ import {randomUUID} from "node:crypto";
 import {z} from "zod";
 import {sql} from "@/lib/db";
 import {env,flags} from "@/lib/env";
-import {nyDate,monthOf} from "@/lib/calendar/time";
+import {nyDate,nyMinutes,parseHHMM,monthOf} from "@/lib/calendar/time";
+import {tradingDays} from "@/lib/calendar/market";
 import {getConfig,getCurrentExperiment,aiCostForMonth} from "@/lib/data/repo";
 import {pricingFor} from "@/lib/experiment/analysis";
 import {costUsd,worstCaseCallCost} from "@/lib/agent/pricing";
@@ -50,7 +51,7 @@ export async function collectAuditEvidence(date:string){
  const {config}=await getConfig(exp.id),competition=await loadCompetition(),technical=await loadTechnicalOverview();
  const agents=await sql()< {id:string;slug:string;display_name:string}[]>`select id,slug,display_name from participants where experiment_id=${exp.id} and active and kind='ai_agent' order by slug`;
  const jobs=await sql()< {job:string;status:string}[]>`select distinct on(job) job,status from job_runs where run_key=${date} order by job,started_at desc`;
- const [data]=await sql()< {price_date:string|null;fundamental_symbols:number;members:number}[]>`select (select max(date)::text from price_bars where not is_mock and adjustment='all') price_date,(select count(distinct symbol)::int from fundamentals) fundamental_symbols,(select member_count from universe_snapshots where not is_mock order by as_of desc,id desc limit 1) members`;
+ const [data]=await sql()< {price_date:string|null;fundamental_symbols:number;members:number}[]>`select (select max(date)::text from price_bars where not is_mock and adjustment='all' and date<=${date}) price_date,(select count(distinct symbol)::int from fundamentals) fundamental_symbols,(select member_count from universe_snapshots where not is_mock order by as_of desc,id desc limit 1) members`;
  const result=[];
  const successfulRunIds:string[]=[];
  const bm=(competition?.points??[]).flatMap(p=>typeof p.__bm==="number"?[{date:String(p.date),index:p.__bm}]:[]);
@@ -71,7 +72,7 @@ export async function collectAuditEvidence(date:string){
    metric("outcomes",outcomes.sessions>=20?[check(outcomes.excessPct!>=0,"Exceso frente al benchmark no negativo"),check(outcomes.sharpe!==null&&outcomes.sharpe>=0,"Sharpe aproximado no negativo"),check(outcomes.drawdown!<=10,"Drawdown dentro de umbral experimental 10%")]:[],"Mínimo 20 sesiones coincidentes; umbrales internos, no percentiles industriales."),
   ];
   const failedStreak=runs.findIndex(r=>r.status!=="failed");const consecutiveFailures=failedStreak<0?runs.length:failedStreak;
-  if(consecutiveFailures>=2){const execution=metrics.find(m=>m.id==="execution")!;execution.checks.push(check(false,`${consecutiveFailures} análisis consecutivos fallidos; último error: ${run?.error??"sin detalle"}`));execution.score=Math.max(1,Math.round(10*execution.checks.filter(c=>c.ok).length/execution.checks.length));}
+  if(consecutiveFailures>=2){const execution=metrics.find(m=>m.id==="execution")!;execution.checks.push(check(false,`${consecutiveFailures} análisis consecutivos fallidos; último error: ${runs[0]?.error??"sin detalle"}`));execution.score=Math.max(1,Math.round(10*execution.checks.filter(c=>c.ok).length/execution.checks.length));}
   result.push({id:agent.id,name:agent.slug==="ai-main"?"Buffy":agent.display_name,consecutiveFailures,method:config.agent_profiles.find(p=>p.id===agent.id)?.methodology??"fundamental",metrics,...overall(metrics),outcomes,runs,decisions,orders,reconciliation:recon?.status??null});
  }
  const operations=await auditTechnicalOperations(date);
@@ -96,8 +97,10 @@ export async function collectAuditEvidence(date:string){
  const series:Record<string,{date:string;index:number}[]>={};
  const nav=await sql()<{id:string;date:string;index:number}[]>`select p.id::text id,s.date::text,(s.total_value/p.initial_capital)::float8 index from portfolio_snapshots s join participants p on p.id=s.participant_id where p.experiment_id=${exp.id} and p.kind='ai_agent' and p.active and not s.is_mock and s.prices_as_of=s.date and s.date<=${date}`;
  for(const a of agents)series[a.id]=nav.filter(p=>p.id===a.id);
- const marks=await sql()<{id:string;date:string;index:number}[]>`select distinct on(m.strategy,(m.bar_end at time zone 'America/New_York')::date) m.strategy id,(m.bar_end at time zone 'America/New_York')::date::text date,(m.value/b.initial_cash)::float8 index from technical_paper_marks m join technical_paper_books b on b.strategy=m.strategy where (m.bar_end at time zone 'America/New_York')::date<=${date}::date and exists(select 1 from price_bars p where p.symbol='SPY' and p.date=(m.bar_end at time zone 'America/New_York')::date and p.adjustment='raw' and not p.is_mock) and extract(hour from m.bar_end at time zone 'America/New_York')>=13 order by m.strategy,(m.bar_end at time zone 'America/New_York')::date,m.bar_end desc`;
- for(const a of technical.filter(t=>t.frequency))series[a.strategy]=marks.filter(p=>p.id===a.strategy);
+ const marks=await sql()<{id:string;date:string;index:number;bar_end:string}[]>`select distinct on(m.strategy,(m.bar_end at time zone 'America/New_York')::date) m.strategy id,(m.bar_end at time zone 'America/New_York')::date::text date,m.bar_end::text,(m.value/b.initial_cash)::float8 index from technical_paper_marks m join technical_paper_books b on b.strategy=m.strategy where (m.bar_end at time zone 'America/New_York')::date<=${date}::date and exists(select 1 from price_bars p where p.symbol='SPY' and p.date=(m.bar_end at time zone 'America/New_York')::date and p.adjustment='raw' and not p.is_mock) and extract(hour from m.bar_end at time zone 'America/New_York')>=13 order by m.strategy,(m.bar_end at time zone 'America/New_York')::date,m.bar_end desc`;
+ const sessions=marks.length?await tradingDays(marks.map(m=>m.date).sort()[0],date):[];
+ const closing=new Map(sessions.map(s=>[s.date,parseHHMM(s.close)]));
+ for(const a of technical.filter(t=>t.frequency))series[a.strategy]=marks.filter(p=>p.id===a.strategy&&nyMinutes(new Date(p.bar_end))===closing.get(p.date));
  const benchmark=await sql()<{date:string;index:number}[]>`select date::text,close::float8 index from price_bars where symbol='SPY' and adjustment='raw' and not is_mock and date<=${date} order by date`;
  const commonComparison={...alignedWindow(series,benchmark,date),basis:"Common observed daily NAV dates vs raw SPY price; no synthetic opening baseline",limitations:"Native execution costs and dividends differ. Technical NAV excludes dividends; this is a common-window descriptive diagnostic, not an economically identical performance ranking."};
  const [previous]=await sql()<{evidence:Parameters<typeof compareAudits>[1];assessment:{recommendations?:Parameters<typeof compareAudits>[2]}|null}[]>`select evidence,assessment from benchy_audits where status='completed' and evidence->>'date'<${date} and evidence->>'experiment'=${exp.id} order by evidence->>'date' desc,created_at desc limit 1`;
@@ -134,8 +137,8 @@ export async function runBenchy(date=nyDate(),options:{evidenceDate?:string;defe
  const token=randomUUID();
  const partial=async(reason:string)=>{await sql()`update benchy_audits set status='partial',error=${reason},finished_at=now() where id=${id}`;return {id,status:"partial",reason};};
  if(!saved&&Math.min(settings.benchy_set_budget_usd,evidence.setBudgetUsd)<=0)return partial("Modo objetivo: presupuesto IA por set USD 0");
- const [busy]=await sql()<{busy:boolean}[]>`select exists(select 1 from data_cache where key like 'lock:%' and expires_at>now()) or exists(select 1 from job_runs where status='running' and started_at>now()-interval '20 minutes') as busy`;
- if(!saved&&(options.deferPaid||busy?.busy))return {id,status:"pending",reason:"Controles guardados; prioridad operativa antes de reservar IA"};
+ const [busy]=await sql()<{busy:boolean}[]>`select exists(select 1 from data_cache where key like 'lock:%' and expires_at>now()) or exists(select 1 from job_runs where status='running' and started_at>now()-interval '20 minutes') or exists(select 1 from agent_runs where status='running' and agent_config->>'workflow_version'='2') as busy`;
+ if((!saved||!existing?.model)&&(options.deferPaid||busy?.busy))return {id,status:"pending",reason:"Controles guardados; prioridad operativa antes de reservar IA"};
  const lock=await sql()`insert into data_cache(key,value,source,expires_at) values ('lock:agent-analysis',${sql().json({token})},'analysis-lock',now()+interval '15 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
  if(!lock.length)return {id,status:"pending",reason:"Motor IA ocupado; controles objetivos disponibles."};
  try{
@@ -169,7 +172,7 @@ export async function runBenchy(date=nyDate(),options:{evidenceDate?:string;defe
   const payload={model:MODEL,instructions:request.instructions,input:request.input,text,reasoning:{effort:"max" as const},max_output_tokens:request.maxOutput,store:true,background:true};
   const resp=await durableResponse(journal,"audit",payload,deadline,{
    create:timeout=>client.responses.create(payload,{timeout}),retrieve:(id,timeout)=>client.responses.retrieve(id,{},{timeout}),
-   beforeSubmit:async()=>{if(claim.model!==null)throw Error("Reserved audit without accepted response; reconciliation required");if(reserve>cap)throw Error("Budget changed before submission");await sql()`update benchy_audits set cost_usd=${reserve},model=${MODEL} where id=${id} and status='running' and model is null`;},
+   beforeSubmit:async()=>{if(claim.model!==null)throw Error("Reserved audit without accepted response; reconciliation required");if(reserve>cap)throw Error("Budget changed before submission");const [pending]=await sql()`select 1 from agent_runs where status='running' and agent_config->>'workflow_version'='2' limit 1`;if(pending)throw new WorkflowPending("audit_budget_wait");await sql()`update benchy_audits set cost_usd=${reserve},model=${MODEL} where id=${id} and status='running' and model is null`;},
    onAccepted:async()=>{await sql()`update benchy_audits set error='background_pending:audit' where id=${id}`;}
   });
   const u=resp.usage,cost=u?costUsd({input_tokens:u.input_tokens??0,cached_tokens:u.input_tokens_details?.cached_tokens??0,cache_write_tokens:u.input_tokens_details?.cache_write_tokens??0,output_tokens:u.output_tokens??0,reasoning_tokens:u.output_tokens_details?.reasoning_tokens??0},pricing):reserve;
