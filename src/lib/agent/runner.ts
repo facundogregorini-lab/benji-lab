@@ -180,7 +180,7 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
     if(resp.status!=="completed"){
       // The provider explicitly closed this response; never repeat an uncertain submission.
       // Retry once, with the same evidence and prior completed response, and no extra tools.
-      if(p.adaptiveOutput&&!recovered&&resp.status==="incomplete"&&resp.incomplete_details?.reason==="max_output_tokens"&&Array.isArray(request.input)){
+      if(p.adaptiveOutput&&!recovered&&round<39&&resp.status==="incomplete"&&resp.incomplete_details?.reason==="max_output_tokens"&&Array.isArray(request.input)){
         const recovery=await plan(request.input,request.previous_response_id??undefined,capUsd-result.costUsd,p.maxOutputTokens);
         if(recovery.tokens>(request.max_output_tokens??0)&&result.costUsd+recovery.cost<=capUsd){
           recovered=true;
