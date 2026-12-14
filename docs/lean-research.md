@@ -56,3 +56,11 @@ Production continues to use Neon for operational data. Keep audit metadata, comp
 - One admission per UTC day, at most 20 chunks and 10 MB **estimated transfer** (including conservative framing, not an exact provider meter). Durable batch record before reading payloads, per-chunk atomic insert and checksum verification, no overwrite of existing source or destination payloads. A stranded running batch blocks subsequent work until reconciled. Source manifest count, observations, and digest must match the target before dataset status can become verified. If the source changes, stop; investigate rather than silently updating inventory.
 - Dashboard shows separate provider usage (only if available), actual research connection and verified counts. Preview-only health probe is minimal and read-only, relies on enabled Vercel preview protection; production returns 404.
 - Storage and Vercel/CI billing headroom must be verified before any bulk export or archive conversion. DuckDB conversion and Qlib execution in a cloud runner remain a separate step after data copy and budget verification. The private bucket is not evidence of a completed archive or S3 application read/write test.
+
+
+### Free-plan telemetry
+- Use GET /api/v2/projects/{project_id} for both projects, never /consumption_history/v2/projects (paid-plan history).
+- Neon documents the project fields as approximate cumulative current-period counters; updates every 15 minutes may take up to one hour to become visible. They are not invoice-grade or combined S3/functions egress meters. See https://neon.com/docs/guides/consumption-limits.
+- Validate exact project ID, nonnegative safe-integer counters and an active provider period. Failed HTTP requests, missing fields, or expired periods fail closed. Use fresh uncached project reads before admission; conservative 70% cutoff and daily batch cap accommodate meter lag, but do not guarantee exact spend or total all-service traffic.
+- NEON_USAGE_API_KEY is server-only and must never be logged or returned. The current organization-admin key is more privileged than needed: rotate to narrower read access when supported. No API key value is retrieved during verification.
+- Keep BENJI_RESEARCH_MIGRATION_ENABLED=false until source quota and runner budget are safe. Protected Preview probe verifies both API reads, not migration or S3.

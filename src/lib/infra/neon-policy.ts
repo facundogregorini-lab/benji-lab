@@ -8,3 +8,17 @@ export function classifyNeonUsage(s:NeonUsage|null,now=Date.now()):{level:InfraL
  const ratio=Math.max(...ratios);
  return {level:ratio>=.95?"emergency":ratio>=.85?"critical":ratio>=.70?"research_paused":ratio>=.50?"warning":"normal",ratio,allowHistorical:ratio<.70};
 }
+
+/** Project-detail counters are approximate current-period Postgres usage, not billing history.
+ * Require actual integer counters and an active provider-reported period; never assume missing is zero. */
+export function parseProjectUsage(body:unknown,projectId:string,now=Date.now()):NeonUsage|null{
+ if(!body||typeof body!=="object"||!("project" in body))return null;
+ const p=body.project;
+ if(!p||typeof p!=="object")return null;
+ const v=p as Record<string,unknown>;
+ if(v.id!==projectId||typeof v.data_transfer_bytes!=="number"||typeof v.compute_time_seconds!=="number"||![v.data_transfer_bytes,v.compute_time_seconds].every(n=>Number.isSafeInteger(n)&&n>=0))return null;
+ if(typeof v.consumption_period_start!=="string"||typeof v.consumption_period_end!=="string")return null;
+ const start=Date.parse(v.consumption_period_start),end=Date.parse(v.consumption_period_end);
+ if(!Number.isFinite(start)||!Number.isFinite(end)||start>now||end<=now||end<=start)return null;
+ return {transferBytes:v.data_transfer_bytes,computeSeconds:v.compute_time_seconds,periodEnd:v.consumption_period_end,observedAt:new Date(now).toISOString()};
+}
