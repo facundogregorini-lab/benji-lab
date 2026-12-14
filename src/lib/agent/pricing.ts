@@ -41,3 +41,11 @@ export const addUsage = (a: Usage, b: Usage): Usage => ({
 });
 
 export const zeroUsage = (): Usage => ({ input_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, output_tokens: 0, reasoning_tokens: 0 });
+
+
+/** Conservative per-request ceiling: never spend more than the remaining run budget. */
+export function affordableOutputTokens(inputCostUsd:number,remainingUsd:number,preferred:number,p:Pricing):number {
+  if(!Number.isFinite(inputCostUsd)||!Number.isFinite(remainingUsd)||!Number.isFinite(p.output)||p.output<=0||remainingUsd<=inputCostUsd)return 0;
+  const tokens=Math.min(preferred,Math.floor((remainingUsd-inputCostUsd)*1e6/p.output));
+  return tokens>=1000?tokens:0;
+}
