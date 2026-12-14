@@ -25,3 +25,6 @@ Read-only dry planning (no API): `node --env-file-if-exists=.env.local --conditi
 
 ## Shared public evidence registry
 The exact-content registry admits only matching dated public SEC fundamentals and price histories across distinct participants, with the same session, source identity, price/filing cutoffs, request and response. It excludes private portfolio/history, news, failed and future payloads; it is not a live cache and does not make a previous fetch fresh. It can be used by the paired trial to measure reusable source data. Actual saved model tokens require further architecture and measurement; Buffy and Cliff used different Astra releases on Dec 14, so cross-model cache savings are not assumed. No new Neon rows or paid calls.
+
+## Preview count-only preflight
+The existing SSO-protected preview-health probe optionally counts the exact frozen compact/control packets for four fixed archived runs. It returns only aggregate counts, common output ceiling and conservative reserve. It cannot submit generation, modify data or trade. The CLI and probe share request preparation; the probe is not available in production.
