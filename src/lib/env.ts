@@ -13,6 +13,7 @@ const schema = z.object({
   RESEARCH_DATABASE_URL: z.string().optional(),
   NEON_PRODUCTION_PROJECT_ID: z.string().default("wild-dawn-17467669"),
   NEON_USAGE_API_KEY: z.string().optional(),
+  BENJI_RESEARCH_MIGRATION_ENABLED: z.enum(["true","false"]).default("false"),
   BENJI_HISTORICAL_ON_PRODUCTION: z.enum(["true","false"]).default("false"),
   NEXT_PUBLIC_SUPABASE_URL: z.string().optional(),
   NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().optional(),
