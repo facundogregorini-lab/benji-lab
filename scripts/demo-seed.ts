@@ -33,7 +33,7 @@ async function main() {
     values ('AI Alpha Lab — DEMO (datos sintéticos)', 'active', ${start}, 10000, 'SPY', true) returning id`;
   await db`insert into settings_versions (experiment_id, version, config, changed_by, reason) values (${exp.id}, 1, ${db.json(cfg)}, 'demo', 'Demo')`;
   const P = [
-    { slug: "ai-main", kind: "ai_agent", name: "GPT-6.2 Astra", model: "gpt-6.2-astra", slot: 1, mu: 0.0007, sd: 0.012, b: 1.05, late: 0 },
+    { slug: "ai-main", kind: "ai_agent", name: "GPT-6.3 Astra", model: "gpt-6.3-astra", slot: 1, mu: 0.0007, sd: 0.012, b: 1.05, late: 0 },
     { slug: "ai-gpt-6.2-sol", kind: "ai_agent", name: "GPT-6.2 Sol", model: "gpt-6.2-sol", slot: 2, mu: 0.0002, sd: 0.011, b: 0.95, late: 40 },
     { slug: "human", kind: "human", name: "Mi portfolio", model: null, slot: 3, mu: 0.0004, sd: 0.013, b: 1.0, late: 0 },
   ];

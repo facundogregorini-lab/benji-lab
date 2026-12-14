@@ -59,7 +59,7 @@ async function main(){
  result.fundamentals={requested:shortlist.length,available:enriched.length,missing:shortlist.filter(s=>!enriched.some(x=>x.symbol===s.symbol)).map(s=>s.symbol)};
  if(enriched.length<10)throw new Error("insufficient_fundamentals");
  step="model";
- const model="gpt-6.2-astra";
+ const model="gpt-6.3-astra";
  const api=new OpenAI({apiKey:e.OPENAI_API_KEY,maxRetries:0,timeout:90000});
  const config=defaultConfig();
  const input=JSON.stringify({diagnostic_only:true,cutoff,virtual_cash:10000,limits:config.risk,universe_size:syms.length,candidates:enriched,limitations:"Price-first shortlist, fundamentals only for shortlist, no macro or news. Not official experiment."});

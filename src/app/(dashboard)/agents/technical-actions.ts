@@ -25,7 +25,7 @@ export async function saveJohnPolicy(_:ActionState,fd:FormData):Promise<ActionSt
  const monthly=z.coerce.number().min(0).max(30).parse(fd.get("monthly")),run=z.coerce.number().min(.01).max(2.5).parse(fd.get("run")),enabled=fd.get("ai_enabled")==="on";
  const exp=await getCurrentExperiment();if(!exp)throw Error("No hay experimento");
  const {config}=await getConfig(exp.id);
- const model=z.enum(["gpt-6.2-astra","gpt-6.2-sol"]).parse(fd.get("model"));const effort=z.enum(["low","medium","high","xhigh","max"]).parse(fd.get("effort"));const verification=await verifyModel(model);if(!verification.ok)throw Error("Modelo no disponible");
+ const model=z.enum(["gpt-6.3-astra","gpt-6.2-astra","gpt-6.2-sol"]).parse(fd.get("model"));const effort=z.enum(["low","medium","high","xhigh","max"]).parse(fd.get("effort"));const verification=await verifyModel(model);if(!verification.ok)throw Error("Modelo no disponible");
  if(enabled&&(run>monthly||monthly>config.budget.monthly_limit_usd||run>config.budget.max_run_cost_usd))throw Error("Los límites deben respetar el presupuesto global");
  await sql().begin(async tx=>{await tx`update technical_agents set model=${model},reasoning_effort=${effort},ai_enabled=${enabled},monthly_limit_usd=${monthly},max_run_usd=${run},updated_at=now() where id=${id}`;await tx`insert into technical_settings_audit(actor,policy) values(${actor.email},${tx.json({agent_id:id,ai_enabled:enabled,monthly,run,model,effort})})`;});
  revalidatePath("/settings");revalidatePath("/agents/technical");return {ok:true,message:"Política de John guardada."};

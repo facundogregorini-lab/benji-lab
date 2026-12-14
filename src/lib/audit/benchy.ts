@@ -24,7 +24,7 @@ import {durableResponse,WorkflowPending} from "@/lib/agent/background";
 import {workflowJournal} from "@/lib/agent/workflow-journal";
 import {providerRequest} from "@/lib/agent/reliability";
 import {withBudgetAdmission} from "@/lib/agent/budget-reservation";
-const MODEL="gpt-6.2-astra";
+const MODEL="gpt-6.3-astra";
 export const RUBRIC=[
  {id:"information",label:"Calidad y vigencia de información",weight:25},
  {id:"decision",label:"Calidad y trazabilidad de decisión",weight:25},

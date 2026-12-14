@@ -17,8 +17,8 @@ const schema = z.object({
   NEON_AUTH_COOKIE_SECRET: z.string().optional(),
 
   OPENAI_API_KEY: z.string().optional(),
-  OPENAI_MODEL: z.string().default("gpt-6.2-astra"),
-  // Precios USD por 1M tokens (verificados el 9-dic-2026 para gpt-6.2-astra, tier estándar ≤272K).
+  OPENAI_MODEL: z.string().default("gpt-6.3-astra"),
+  // Precios USD por 1M tokens (verificados el 14-dic-2026 para gpt-6.3-astra, tier estándar ≤272K).
   OPENAI_PRICE_INPUT_PER_MTOK: z.coerce.number().default(8),
   OPENAI_PRICE_CACHED_INPUT_PER_MTOK: z.coerce.number().default(0.4),
   OPENAI_PRICE_CACHE_WRITE_PER_MTOK: z.coerce.number().default(10),

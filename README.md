@@ -1,6 +1,6 @@
 # AI Alpha Lab — MVP v1
 
-Laboratorio privado para medir si modelos de IA de frontera (p. ej. **GPT-6.2 Astra**) le ganan al **S&P 500**
+Laboratorio privado para medir si modelos de IA de frontera (p. ej. **GPT-6.3 Astra**) le ganan al **S&P 500**
 invirtiendo USD 10.000 virtuales con datos reales y ejecución en **Alpaca paper trading**. Podés sumar más modelos y
 tu propia cartera manual; el dashboard compara a todos contra el S&P y calcula si la diferencia es estadísticamente
 significativa. Ver [EXPERIMENT_PROTOCOL.md](./EXPERIMENT_PROTOCOL.md).

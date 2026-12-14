@@ -15,7 +15,7 @@ async function main(){
  step="preflight";
  const runs=await sql()`select 1 from agent_runs where experiment_id=${exp.id} and status='succeeded' and dry_run and not is_mock and output_valid is true`;
  const config=(await getConfig(exp.id)).config;
- if(!runs.length||config.model!=="gpt-6.2-astra"||config.budget.monthly_limit_usd!==30||!config.kill_switch||config.execution_mode!=="dry_run")throw Error("preflight_config");
+ if(!runs.length||config.model!=="gpt-6.3-astra"||config.budget.monthly_limit_usd!==30||!config.kill_switch||config.execution_mode!=="dry_run")throw Error("preflight_config");
  const [account,positions,orders,clock,model]=await Promise.all([getAccount(),getPositions(),listOrders({status:"open"}),getClock(),verifyModel(config.model)]);
  if(account.status!=="ACTIVE"||account.account_blocked||account.trading_blocked||Number(account.cash)<10000||positions.length||orders.length||!model.ok||clock.is_open)throw Error("preflight_broker");
  const today=nyDate();
