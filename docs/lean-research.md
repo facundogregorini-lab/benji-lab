@@ -30,3 +30,29 @@ The converter validates source hashes and row counts and preserves raw vs adjust
 
 ## Safety
 Production continues to use Neon for operational data. Keep audit metadata, completed result summaries and immutable evidence; do not move operational orders or credentials into research exports. No bulk export was performed as part of this change.
+
+
+## Cloud-only transition (2026-12-14)
+- Production remains the original Vercel-managed Neon Free project. No existing data, branch, role, or production URL is removed or replaced.
+- A separate research project is required; provisioning directly through Neon was rejected because the organization is Vercel-managed. Provision the separate Free resource from Vercel Storage / Marketplace, without linking or overwriting DATABASE_URL.
+- The server-side RESEARCH_DATABASE_URL connection is independent and has no fallback to the production connection. It is a foundation, not an active migration or a completed DuckDB/Qlib integration.
+- Historical workloads in production are disabled by default. The guard also requires recent actual usage and less than 70% usage before any explicit temporary production opt-in. It does not interrupt paper decisions, order reconciliation, Benji audits, or prospective research evidence. Historical comparisons already recorded remain available.
+- Set NEON_USAGE_API_KEY privately in the server environment with the least available read access to the intended project; never expose it to the browser or commit it. Until telemetry is configured, the dashboard reports unknown and historical processing fails closed. NEON_PRODUCTION_PROJECT_ID identifies production. No synthetic usage counters are displayed.
+- Conservative engineering thresholds use 5 billion transfer bytes and 100 compute-unit hours, rather than assuming the provider's displayed GB/GiB convention. Storage is not currently obtained by this API reader; it must be checked in Neon before migration. API polling is cached for 15 minutes. This is a preventive admission control, not a provider-enforced spending cap.
+- No bulk extraction before a fresh measurement confirms headroom. Use bounded chunk batches, exact source/destination counts, checksums and idempotent resumable checkpoints. Cloud object storage and a suitable compute runner must be verified before moving data; do not use public buckets, Git source files or CI artifacts as a permanent market-data archive. Never delete original research data without an independently verified migration and explicit approval.
+
+
+### Research provisioned (2026-12-14)
+- Vercel Marketplace provisioned `benji-research` (`proud-mode-49586991`), Neon Free, US East; main branch `br-cool-bar-am13en6k`, database `neondb`.
+- The sensitive `RESEARCH_DATABASE_URL` variable exists in Production and Preview. No values were retrieved. Production `DATABASE_URL` is unchanged by this work.
+- Applied `db/research/001_initial.sql` transactionally to research only. Verified the ten tables, the identity marker, and absence of that marker in production. The server connection checks both endpoint and marker before returning the research pool.
+- Seeded the inventory from metadata only: 12 datasets, 3,013 chunks, 7,900,953 recorded observations (including overlap between dataset versions). No historical payloads copied, no object uploaded, no production data deleted.
+- S3 credentials are present by name, but bucket listing is empty. Object storage read/write and application-level connection tests remain pending. No runtime jobs use the research pool yet. Keep bulk historical work blocked until both quotas and a resumable migration are verified.
+
+
+### Guarded cloud migration
+- Private research bucket `benji-research-archive` provisioned, no objects uploaded.
+- Existing weekday research cron may run a bounded copy only when BENJI_RESEARCH_MIGRATION_ENABLED=true, both projects have fresh usage below 70%, and the budget allows it. Default false; missing NEON_USAGE_API_KEY blocks all copies. The cron does not perform historical computation. No new cron service or subscription.
+- One admission per UTC day, at most 20 chunks and 10 MB **estimated transfer** (including conservative framing, not an exact provider meter). Durable batch record before reading payloads, per-chunk atomic insert and checksum verification, no overwrite of existing source or destination payloads. A stranded running batch blocks subsequent work until reconciled. Source manifest count, observations, and digest must match the target before dataset status can become verified. If the source changes, stop; investigate rather than silently updating inventory.
+- Dashboard shows separate provider usage (only if available), actual research connection and verified counts. Preview-only health probe is minimal and read-only, relies on enabled Vercel preview protection; production returns 404.
+- Storage and Vercel/CI billing headroom must be verified before any bulk export or archive conversion. DuckDB conversion and Qlib execution in a cloud runner remain a separate step after data copy and budget verification. The private bucket is not evidence of a completed archive or S3 application read/write test.

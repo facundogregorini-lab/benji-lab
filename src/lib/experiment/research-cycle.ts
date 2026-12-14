@@ -1,4 +1,5 @@
 import "server-only";
+import {historicalAdmission} from "@/lib/infra/neon-usage";
 import {createHash} from "node:crypto";
 import {sql} from "@/lib/db";
 import {tradingDays} from "@/lib/calendar/market";
@@ -62,6 +63,7 @@ export async function researchSummary(){
 export async function advanceResearch(now=new Date()){
  const settings=await getBenchySettings();if(!settings.enabled||!settings.benchy_enabled)return {skipped:"Research paused"};
  const captured=await captureResearchEvidence(now);
+ const admission=await historicalAdmission();
  // Reconcile a completed audit if registration was interrupted after the paid call.
  const proposals=await sql()<{id:string;candidate:unknown}[]>`select id,assessment->'candidate' candidate from benchy_audits where status='completed' and jsonb_typeof(assessment->'candidate')='object' and not exists(select 1 from research_hypotheses h where h.audit_id=benchy_audits.id) order by audit_date limit 30`;
  for(const p of proposals)await registerResearchCandidate(p.id,p.candidate);
@@ -69,6 +71,7 @@ export async function advanceResearch(now=new Date()){
  for(const h of hs){
   try{
    if(h.status==="registered"){
+    if(!admission.allowed)continue;
     const [base]=await sql()<{id:string;result:{points:Record<string,unknown>[];sessions:number}}[]>`select id,jsonb_build_object('points',result->'points','sessions',result->'sessions') result from training_runs where protocol=${protocolByKind[h.kind]} and status='completed' order by data_cutoff desc limit 1`;
     if(!base)continue;
     const pts:Point[]=base.result.points.map(p=>({date:String(p.date),champion:Number(p.strategy??p.technical),market:Number(p.spy)}));
@@ -115,5 +118,5 @@ export async function advanceResearch(now=new Date()){
    }
   }catch(e){await sql()`update research_hypotheses set status='blocked',reason=${String(e).slice(0,500)},updated_at=now() where id=${h.id} and status in ('registered','historical','shadow')`;}
  }
- return {captured,processed:hs.length,aiCostUsd:0};
+ return {captured,processed:hs.length,historicalAdmission:admission,aiCostUsd:0};
 }

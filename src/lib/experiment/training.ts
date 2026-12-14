@@ -1,4 +1,5 @@
 import "server-only";
+import {historicalAdmission} from "@/lib/infra/neon-usage";
 import {randomUUID} from "node:crypto";
 import {sql,logError} from "@/lib/db";
 import {nyParts,addDays} from "@/lib/calendar/time";
@@ -11,6 +12,8 @@ export async function trainingAuditSummary(){
  return sql()`select distinct on(kind,protocol) kind,protocol,data_cutoff::text,status,ai_cost_usd::float8,result-'daily'-'points'-'rebalances'-'coverageAudit'-'partitions'-'settlementAudit' as summary,error from training_runs order by kind,protocol,data_cutoff desc,started_at desc`;
 }
 export async function runTraining(now=new Date(), options:{trigger?:"cron"|"manual"}={}){
+ const admission=await historicalAdmission();
+ if(!admission.allowed)return {status:"skipped",reason:admission.reason};
  const manual=options.trigger==="manual";
  const p=nyParts(now);
  // Only weekends / late night. Production is never required to acquire this lock.
