@@ -8,6 +8,7 @@ import { durableResponse, durableTool, ensureTime, fingerprint, memoryJournal, W
 import { ANALYSIS_JSON_SCHEMA, analysisSchema, type Analysis } from "./schema";
 import { executeTool, TOOL_DEFINITIONS, type ToolContext } from "./tools";
 import { addUsage, affordableOutputTokens, costUsd, worstCaseCallCost, zeroUsage, type Pricing, type Usage } from "./pricing";
+import {researchPlanKey,parseResearchPlan,RESEARCH_PLAN_JOURNAL_KEY,RESEARCH_SELECTION_KEY,type ResearchPlan,type StoredResearchPlan} from "./research-reuse";
 
 export interface RunnerParams {
   model: string;
@@ -17,6 +18,9 @@ export interface RunnerParams {
   maxToolCalls: number;
   maxOutputTokens: number;
   adaptiveOutput?: boolean; // persisted opt-in for new workflows only
+  researchReuseEnabled?: boolean; // persisted per run, never enabled for already-running workflows
+  loadPriorResearchPlan?: (key:string)=>Promise<StoredResearchPlan|null>;
+  onResearchPlanReused?: ()=>Promise<void>;
   maxRunCostUsd: number;
   remainingMonthlyBudgetUsd: number;
   pricing: Pricing;
@@ -333,6 +337,20 @@ export async function runInvestmentAgent(p:RunnerParams):Promise<RunnerResult>{
  const input:OpenAI.Responses.ResponseInput=[{role:"user",content:JSON.stringify({snapshot:p.input,tools:TOOL_DEFINITIONS,max_requests:cfg.max_tool_calls})}];
  const base={model:cfg.model,instructions,input,text:{format:{type:"json_schema" as const,name:"research_plan",schema,strict:true}},reasoning:{effort:cfg.reasoning_effort},max_output_tokens:cfg.max_output_tokens,store:true};
  try{
+  const key=p.researchReuseEnabled?researchPlanKey(p.input,{model:cfg.model,settings:cfg,instructions,tools:TOOL_DEFINITIONS,schema,decisionInstructions:p.instructions}):null;
+  let reused:ResearchPlan|null=null;
+  if(key){
+   const saved=await journal.get(RESEARCH_SELECTION_KEY);
+   if(saved!==null){const selection=JSON.parse(saved) as {key:string;plan:ResearchPlan|null};if(selection.key!==key)throw Error("research selection identity mismatch");reused=selection.plan;}
+   else {
+    const prior=await p.loadPriorResearchPlan?.(key);
+    if(prior?.key===key)reused=parseResearchPlan(prior.plan,TOOL_DEFINITIONS.map(t=>t.name),cfg.max_tool_calls);
+    await journal.put(RESEARCH_SELECTION_KEY,JSON.stringify({key,plan:reused}));
+   }
+  }
+  let plan:ResearchPlan;
+  if(reused){plan=reused;await p.onResearchPlanReused?.();}
+  else {
   const count=await countInput(journal,{model:base.model,instructions,input,text:base.text},researchDeadline);
   const estimated=worstCaseCallCost(count,cfg.max_output_tokens,cfg.pricing);
   if(count>(p.maxInputTokens??120000)||estimated>researchCap)return fail("research_budget_or_input_cap");
@@ -345,7 +363,8 @@ export async function runInvestmentAgent(p:RunnerParams):Promise<RunnerResult>{
   await p.onCheckpoint?.(prefix);
   if(resp.status!=="completed"||prefix.costUsd>researchCap)return fail("research_incomplete_or_over_budget");
   phase="research_plan";
-  const plan=JSON.parse(resp.output_text) as {requests:{name:string;arguments_json:string}[]};
+  plan=JSON.parse(resp.output_text) as ResearchPlan;
+  }
   if(!Array.isArray(plan.requests))return fail("research_invalid_plan");
   const evidence:unknown[]=[];const omitted:unknown[]=[];let chars=0;
   for(const [index,req] of plan.requests.slice(0,cfg.max_tool_calls).entries()){
@@ -362,6 +381,7 @@ export async function runInvestmentAgent(p:RunnerParams):Promise<RunnerResult>{
   phase="research_checkpoint";
   await p.onCheckpoint?.(prefix);
   if(!evidence.length)return fail("research_no_evidence");
+  if(key){const valid=parseResearchPlan(plan,TOOL_DEFINITIONS.map(t=>t.name),cfg.max_tool_calls);if(valid)await journal.put(RESEARCH_PLAN_JOURNAL_KEY,JSON.stringify({key,plan:valid}));}
   ensureTime(deadline,"decision_after_research");
   const remaining=cap-prefix.costUsd;
   phase="decision_after_research";

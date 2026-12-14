@@ -9,6 +9,7 @@ import { selectCandidates } from "@/lib/intelligence/screen";
 import { PROMPT_VERSION, systemPrompt } from "@/lib/agent/prompt";
 import { reconcileAbandonedResponse, runInvestmentAgent, verifyModel } from "@/lib/agent/runner";
 import { workflowJournal } from "@/lib/agent/workflow-journal";
+import {RESEARCH_PLAN_JOURNAL_KEY,withinRetryWindow,type StoredResearchPlan} from "@/lib/agent/research-reuse";
 import {withAgentExecution,reserveAgentRequest,linkAgentReservation} from "@/lib/agent/budget-reservation";
 import type { ToolContext } from "@/lib/agent/tools";
 import { mockAnalysis } from "@/lib/agent/mock";
@@ -211,7 +212,8 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   const effort = weekly ? config.reasoning_effort_weekly : config.reasoning_effort_daily;
   const agentConfig = {
     workflow_version: 2,
-    ...(opts.retryOf?{retry_of:opts.retryOf,retry_actor:opts.actor??"admin"}:{}),
+    ...(opts.retryOf?{retry_of:opts.retryOf,retry_actor:opts.actor??"admin"}:existing?.agent_config.retry_of?{retry_of:existing.agent_config.retry_of,retry_actor:existing.agent_config.retry_actor}:{}),
+    research_reuse_v1: existing ? existing.agent_config.research_reuse_v1===true : !dryRun&&!isMock,
     budget_at_start: remaining,
     reasoning_effort: effort,
     research:config.research,
@@ -350,6 +352,25 @@ async function analyze(
       adaptiveOutput: f.agentConfig.adaptive_output===true,
       maxInputTokens:config.agent.max_input_tokens,
       research:{...config.research,pricing:pricingFor(config.research.model)},
+      researchReuseEnabled:f.agentConfig.research_reuse_v1===true,
+      loadPriorResearchPlan:async(key)=>{
+        const priorId=f.agentConfig.retry_of;
+        if(typeof priorId!=="string"||f.dryRun||f.isMock)return null;
+        const [prior]=await sql()<{cutoff:string|null}[]>`select input_snapshot->'data_cutoff'->>'news_until' cutoff from agent_runs
+          where id=${priorId} and participant_id=${ai.id} and experiment_id=${experimentId} and trading_date=${opts.tradingDate}
+          and run_type=${opts.runType} and settings_version=${settingsVersion} and prompt_version=${PROMPT_VERSION} and status='failed'
+          and not dry_run and not is_mock and agent_config->>'research_reuse_v1'='true'`;
+        if(!prior?.cutoff||!withinRetryWindow(prior.cutoff,toolContext.cutoffTs))return null;
+        // A newly published OR newly ingested item anywhere in the universe invalidates the plan.
+        const [news]=await sql()<{changed:boolean}[]>`select exists(select 1 from news_items
+          where published_at<=${toolContext.cutoffTs} and (published_at>${prior.cutoff} or fetched_at>${prior.cutoff})) changed`;
+        if(news?.changed!==false)return null;
+        const saved=await workflowJournal(priorId).get(RESEARCH_PLAN_JOURNAL_KEY);
+        if(!saved)return null;
+        const plan=JSON.parse(saved) as StoredResearchPlan;
+        return plan.key===key?plan:null;
+      },
+      onResearchPlanReused:async()=>{await sql()`update agent_runs set agent_config=agent_config || ${sql().json({research_plan_reused:true} as never)}::jsonb where id=${runId} and status='running'`;},
       maxRunCostUsd: config.budget.max_run_cost_usd,
       remainingMonthlyBudgetUsd: f.remaining,
       pricing: pricingFor(config.model),
