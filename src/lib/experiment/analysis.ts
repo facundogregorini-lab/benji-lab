@@ -9,6 +9,7 @@ import { selectCandidates } from "@/lib/intelligence/screen";
 import { PROMPT_VERSION, systemPrompt } from "@/lib/agent/prompt";
 import { reconcileAbandonedResponse, runInvestmentAgent, verifyModel } from "@/lib/agent/runner";
 import { workflowJournal } from "@/lib/agent/workflow-journal";
+import {leanWireEnabled} from "@/lib/agent/lean-production-wire";
 import {RESEARCH_PLAN_JOURNAL_KEY,withinRetryWindow,type StoredResearchPlan} from "@/lib/agent/research-reuse";
 import {withAgentExecution,reserveAgentRequest,linkAgentReservation} from "@/lib/agent/budget-reservation";
 import type { ToolContext } from "@/lib/agent/tools";
@@ -212,6 +213,7 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   const effort = weekly ? config.reasoning_effort_weekly : config.reasoning_effort_daily;
   const agentConfig = {
     workflow_version: 2,
+    lean_wire_v1:leanWireEnabled(ai.id,existing?.agent_config,!dryRun&&!isMock),
     ...(opts.retryOf?{retry_of:opts.retryOf,retry_actor:opts.actor??"admin"}:existing?.agent_config.retry_of?{retry_of:existing.agent_config.retry_of,retry_actor:existing.agent_config.retry_actor}:{}),
     research_reuse_v1: existing ? existing.agent_config.research_reuse_v1===true : !dryRun&&!isMock,
     budget_at_start: remaining,
@@ -350,6 +352,7 @@ async function analyze(
       maxToolCalls: f.agentConfig.max_tool_calls,
       maxOutputTokens: f.agentConfig.max_output_tokens,
       adaptiveOutput: f.agentConfig.adaptive_output===true,
+      leanWireV1:f.agentConfig.lean_wire_v1===true,
       maxInputTokens:config.agent.max_input_tokens,
       research:{...config.research,pricing:pricingFor(config.research.model)},
       researchReuseEnabled:f.agentConfig.research_reuse_v1===true,
