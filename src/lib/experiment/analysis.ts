@@ -1,3 +1,4 @@
+import { hasVerifiedDecisorPricing } from "@/lib/experiment/model-policy";
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { sql, logError } from "@/lib/db";
@@ -40,14 +41,14 @@ export interface AnalysisOptions {
 export function pricingFor(model: string): Pricing {
   const e = env();
   if(model==="gpt-6.2-sol")return {model,input:2,cachedInput:.1,cacheWrite:2.5,output:10,source:"OpenAI GPT-6.2 Sol model documentation 2026-12-09; Standard short context, 30m cache"};
-  if(model!==e.OPENAI_MODEL)throw Error("Modelo sin tarifas verificadas");
+  if(!hasVerifiedDecisorPricing(model,e.OPENAI_MODEL))throw Error("Modelo sin tarifas verificadas");
   return {
     model,
     input: e.OPENAI_PRICE_INPUT_PER_MTOK,
     cachedInput: e.OPENAI_PRICE_CACHED_INPUT_PER_MTOK,
     cacheWrite: e.OPENAI_PRICE_CACHE_WRITE_PER_MTOK,
     output: e.OPENAI_PRICE_OUTPUT_PER_MTOK,
-    source: "env OPENAI_PRICE_* (verificado en developers.openai.com/api/docs/pricing el 2026-12-09)",
+    source: "env OPENAI_PRICE_* (verificado en developers.openai.com/api/docs/pricing el 2026-12-14)",
   };
 }
 
@@ -174,7 +175,7 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   const isMock = useMockAgent || exp.is_mock || priceSource().isMock;
   const dryRun = Boolean(opts.forceDryRun || config.execution_mode === "dry_run" || exp.status !== "active" || !exp.start_date || opts.tradingDate < exp.start_date || (ai.start_date!=null && opts.tradingDate<ai.start_date) || (process.env.VERCEL === "1" && process.env.VERCEL_ENV !== "production") || isMock);
 
-  if (config.model !== env().OPENAI_MODEL) throw new Error("Modelo sin tarifas verificadas para este experimento");
+  if (!hasVerifiedDecisorPricing(config.model,env().OPENAI_MODEL)) throw new Error("Modelo sin tarifas verificadas para este experimento");
   if (!config.agent_enabled && opts.runType !== "manual") return { skipped: "Agente suspendido en Settings" };
 
   // Presupuesto mensual estricto.

@@ -8,7 +8,7 @@ export const reasoningEffort = z.enum(["low", "medium", "high", "xhigh", "max"])
 
 export const researchConfigSchema = z.object({
  enabled:z.boolean().default(false),
- model:z.enum(["gpt-6.2-sol","gpt-6.2-astra"]).default("gpt-6.2-sol"),
+ model:z.enum(["gpt-6.2-sol","gpt-6.3-astra","gpt-6.2-astra"]).default("gpt-6.2-sol"),
  reasoning_effort:reasoningEffort.default("medium"),
  max_output_tokens:z.number().int().min(1000).max(12000).default(5000),
  max_tool_calls:z.number().int().min(1).max(30).default(12),
@@ -66,7 +66,7 @@ export const experimentConfigSchema = z.object({
   agent_enabled: z.boolean().default(true),
   kill_switch: z.boolean().default(false),
   execution_mode: z.enum(["dry_run", "paper"]).default("dry_run"),
-  model: z.string().min(1).default("gpt-6.2-astra"),
+  model: z.string().min(1).default("gpt-6.3-astra"),
   reasoning_effort_daily: reasoningEffort.default("medium"),
   reasoning_effort_weekly: reasoningEffort.default("high"),
   analysis_frequency: z.enum(["daily", "weekly_only"]).default("daily"),

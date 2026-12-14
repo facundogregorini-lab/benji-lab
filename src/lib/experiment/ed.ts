@@ -12,7 +12,7 @@ import {pricingFor} from "@/lib/experiment/analysis";
 import {getBenchySettings} from "./benchy-schedule";
 import {costUsd,worstCaseCallCost} from "@/lib/agent/pricing";
 export const PROTOCOL="ed-v1-relative-open-close";
-export const ED_MODELS=["gpt-6.2-sol","gpt-6.2-astra"] as const;
+export const ED_MODELS=["gpt-6.2-sol","gpt-6.3-astra"] as const;
 const HORIZONS=[1,3,5] as const;
 const N=24,MAX_OUTPUT=2400;
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
@@ -72,7 +72,7 @@ export async function runEd(){
   const client=new OpenAI({apiKey:env().OPENAI_API_KEY!,maxRetries:0,timeout:90000});
   for(const model of ED_MODELS){
    if(nyDate()!==today||nyMinutes()>=parseHHMM(session.open)-3)break;
-   const [prior]=await sql()`select id from ed_runs where session_date=${today} and model_requested=${model}`;if(prior)continue;
+   const [prior]=await sql()`select id from ed_runs where session_date=${today} and (model_requested=${model} or (${model} = 'gpt-6.3-astra' and model_requested='gpt-6.2-astra'))`;if(prior)continue;
    const [spent]=await sql()<{month:number;day:number}[]>`select coalesce(sum(cost_usd),0)::float8 month,coalesce(sum(cost_usd) filter(where session_date=${today}),0)::float8 day from ed_runs where to_char(session_date,'YYYY-MM')=${monthOf(today)}`;
    const lab=await getBenchySettings();
    if(!lab.enabled)break;

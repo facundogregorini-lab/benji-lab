@@ -1,5 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
+import { hasVerifiedDecisorPricing } from "./model-policy";
 import { env } from "@/lib/env";
 import { getAccount,getPositions,listOrders } from "@/lib/integrations/alpaca/trading";
 import { hasPaperAccount,withPaperAccount } from "@/lib/integrations/alpaca/client";
@@ -33,4 +34,4 @@ export async function withParticipantAccount<T>(p:Participant,c:ExperimentConfig
  }
  return withPaperAccount(slot,fn);
 }
-export function checkModel(model:string){if(model!==env().OPENAI_MODEL)throw Error("Modelo sin tarifas verificadas");}
+export function checkModel(model:string){if(!hasVerifiedDecisorPricing(model,env().OPENAI_MODEL))throw Error("Modelo sin tarifas verificadas");}
