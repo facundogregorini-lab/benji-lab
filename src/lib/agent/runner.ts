@@ -9,6 +9,7 @@ import { ANALYSIS_JSON_SCHEMA, analysisSchema, type Analysis } from "./schema";
 import { executeTool, TOOL_DEFINITIONS, type ToolContext } from "./tools";
 import { addUsage, affordableOutputTokens, costUsd, worstCaseCallCost, zeroUsage, type Pricing, type Usage } from "./pricing";
 import { EvidenceIndex, type EvidenceRecord } from "./lean-evidence";
+import {packToolEvidence} from "./columnar-evidence";
 
 export interface RunnerParams {
   model: string;
@@ -19,7 +20,8 @@ export interface RunnerParams {
   maxOutputTokens: number;
   adaptiveOutput?: boolean; // persisted opt-in for new workflows only
   compactDuplicateEvidence?: boolean; // challenger only; production remains unchanged
-  priorEvidence?: EvidenceRecord[]; // only records present verbatim in this request
+  compactStructuredEvidence?: boolean; // independent challenger flag; lossless columnar encoding
+  priorEvidence?: EvidenceRecord[]; // only records fully represented in this request
   maxRunCostUsd: number;
   remainingMonthlyBudgetUsd: number;
   pricing: Pricing;
@@ -122,7 +124,7 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
   const capUsd = Math.min(p.maxRunCostUsd, p.remainingMonthlyBudgetUsd);
   const base = {
     model: p.model,
-    instructions: p.instructions,
+    instructions: p.instructions+(p.compactStructuredEvidence?"\nLos objetos encoding=columnar-v1 contienen tablas: cada fila de rows corresponde, en orden, a los nombres de columns. Reconstruí los datos íntegros; no confundas esta representación con una agregación.":""),
     tools: TOOL_DEFINITIONS,
     text: { format: { type: "json_schema" as const, name: "investment_analysis", schema: ANALYSIS_JSON_SCHEMA, strict: true } },
     reasoning: { effort: p.reasoningEffort },
@@ -215,8 +217,8 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
       const serialized = JSON.stringify(out ?? null);
       const output = serialized.length <= 60_000 ? serialized : JSON.stringify({ error: "Respuesta demasiado grande; solicitá una consulta más acotada." });
       const compact=evidenceIndex?.observe({name:call.name,args:call.arguments,output,ref:"tool_call:"+call.call_id});
-      const wire=compact?.output??output;
-      result.toolCalls.push({ name: call.name, arguments: call.arguments, output, ms: Date.now() - t0, error: (out as { error?: string })?.error, ...(compact?.evidenceRef?{evidence_ref:compact.evidenceRef,wire_output_chars:wire.length}:{}) });
+      const wire=compact?.evidenceRef?compact.output:p.compactStructuredEvidence?packToolEvidence(call.name,output):output;
+      result.toolCalls.push({ name: call.name, arguments: call.arguments, output, ms: Date.now() - t0, error: (out as { error?: string })?.error, ...(compact?.evidenceRef?{evidence_ref:compact.evidenceRef}:{}),...(wire!==output?{wire_output_chars:wire.length}:{}) });
       outputs.push({ type: "function_call_output", call_id: call.call_id, output:wire });
     }
 
@@ -360,9 +362,10 @@ export async function runInvestmentAgent(p:RunnerParams):Promise<RunnerResult>{
      try{return await executeTool(req.name,req.arguments_json,p.toolContext)}catch{return {error:"research_tool_failed"}}
    });
    const raw=JSON.stringify(out??null);
-   const included=chars+raw.length<=cfg.max_evidence_chars;
-   prefix.toolCalls.push({name:req.name,arguments:req.arguments_json,output:raw.length<=60000?raw:JSON.stringify({error:"oversized response"}),ms:Date.now()-t,stage:"research"});
-   if(included){const ref="research:"+evidence.length; evidence.push({tool:req.name,arguments:req.arguments_json,result:out,...(p.compactDuplicateEvidence?{evidence_ref:ref}:{})}); if(p.compactDuplicateEvidence)priorEvidence.push({name:req.name,args:req.arguments_json,output:raw,ref});chars+=raw.length;}
+   const wire=p.compactStructuredEvidence?packToolEvidence(req.name,raw):raw;
+   const included=chars+wire.length<=cfg.max_evidence_chars;
+   prefix.toolCalls.push({name:req.name,arguments:req.arguments_json,output:raw.length<=60000?raw:JSON.stringify({error:"oversized response"}),ms:Date.now()-t,stage:"research",...(included&&wire!==raw?{wire_output_chars:wire.length}:{})});
+   if(included){const ref="research:"+evidence.length; evidence.push({tool:req.name,arguments:req.arguments_json,result:p.compactStructuredEvidence?JSON.parse(wire):out,...(p.compactDuplicateEvidence?{evidence_ref:ref}:{})}); if(p.compactDuplicateEvidence)priorEvidence.push({name:req.name,args:req.arguments_json,output:raw,ref});chars+=wire.length;}
    else omitted.push({tool:req.name,arguments:req.arguments_json,reason:"evidence size cap"});
   }
   phase="research_checkpoint";

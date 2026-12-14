@@ -13,3 +13,6 @@ Control and challenger must use the same frozen point-in-time input and tool res
 6. Pre-register the production promotion decision based on a sufficient prospective paired sample and risk controls. Report insufficient evidence, not a winner, if precision is inadequate.
 
 Targets $0.60 Buffy and $0.80 Cliff per successful run are hypotheses, not enforced production limits. This PR does not enable or schedule the challenger and does not spend API credits.
+
+## Lossless columnar evidence trial
+A separate opt-in flag packs homogeneous annual/quarterly SEC series and weekly prices into explicit column names and ordered rows. All source fields and raw audit outputs are preserved; malformed or heterogeneous rows remain unchanged. The evidence cap is measured on the packed representation. Compare duplicate-only and columnar-only variants independently, then a combined variant. Offline analysis of the Dec 14 log shows exact repeated research data were omitted by the original cap; duplicate references alone would not save those bytes. No live activation, paid replay or quality claim until paired evaluation.
