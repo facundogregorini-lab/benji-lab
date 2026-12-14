@@ -6,10 +6,11 @@ import {createHash} from "node:crypto";
 import {writeFile,appendFile} from "node:fs/promises";
 import {sql} from "@/lib/db";
 import {env} from "@/lib/env";
-import {pricingFor} from "@/lib/experiment/analysis";
+import {hasVerifiedDecisorPricing} from "@/lib/experiment/model-policy";
 import {ANALYSIS_JSON_SCHEMA} from "@/lib/agent/schema";
 import {frozenPacket,pairOutputCap,compareFrozenArms,type FrozenTool,type ReplayArm,type ReplayVariant} from "@/lib/agent/frozen-lean-replay";
-import {worstCaseCallCost,costUsd,type Usage} from "@/lib/agent/pricing";
+import {worstCaseCallCost,costUsd,type Usage,type Pricing} from "@/lib/agent/pricing";
+function pricingFor(model:string):Pricing{const e=env();if(!hasVerifiedDecisorPricing(model,e.OPENAI_MODEL))throw Error("Model pricing unverified");return {model,input:e.OPENAI_PRICE_INPUT_PER_MTOK,cachedInput:e.OPENAI_PRICE_CACHED_INPUT_PER_MTOK,cacheWrite:e.OPENAI_PRICE_CACHE_WRITE_PER_MTOK,output:e.OPENAI_PRICE_OUTPUT_PER_MTOK,source:"Current verified configured standard Astra rates"};}
 const flag=(name:string)=>{const at=process.argv.indexOf(name);return at>=0?process.argv[at+1]:undefined;};
 const hash=(x:string)=>createHash("sha256").update(x).digest("hex");
 async function main(){
