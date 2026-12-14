@@ -10,7 +10,7 @@ import {Card,CardHeader,CardBody,PageHeader,Select,Label,Badge,Input} from "@/co
 import {TechnicalBacktestChart} from "@/components/charts/technical-backtest";
 import {saveJohnFrequency,backtestJohn,refreshJohn,duplicateTechnicalAgent} from "../technical-actions";
 const freq:Record<Frequency,string>={daily:"Diario",hourly:"Cada hora","15min":"Cada 15 minutos"};
-const action:Record<string,string>={buy:"Compra",sell:"Venta",hold:"Mantener"};
+const action:Record<string,string>={buy:"Compra",sell:"Venta",hold:"Mantener",flat:"Cerrar posición"};
 const money=(n:number)=>Number(n).toLocaleString("es-AR",{maximumFractionDigits:2});
 type Run={bar_end:string;frequency:Frequency;signal:string;ai_status:string;ai_decision:{action:string;rationale:string;invalidation:string;conviction:number}|null;indicators:{features:Features;structural:Features;feed:string}};
 type Metric={returnPct:number;maxDrawdownPct:number;sharpe:number|null;transactions:number};
