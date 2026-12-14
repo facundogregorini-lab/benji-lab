@@ -34,18 +34,24 @@ export async function syncTechnicalPaper(now=new Date()){
    async function record(f:PaperFill,b:Bar,decisionAt:string,filledAt:string,execution:"next_open"|"session_close"|"overnight_recovery",nextQty:number){
     await tx`insert into public.technical_paper_fills(strategy,side,decision_at,filled_at,price,shares,fee,price_evidence) values(${book.strategy},${f.side},${decisionAt},${filledAt},${f.price},${f.shares},${f.fee},${tx.json({symbol:"SPY",feed:"sip",adjustment:"raw",timeframe:"15Min",bar:b,observed_at:now.toISOString(),fee_bps:10,execution,policy_version:DIRECTIONAL_VERSION,shares_before:qty,shares_after:nextQty} as never)})`;fills++;
    }
-   async function flatten(b:Bar,filledAt:string,execution:"session_close"|"overnight_recovery"){
+   async function flatten(b:Bar,filledAt:string,execution:"session_close"|"overnight_recovery",resetTarget:boolean){
     const result=signedRebalance(cash,qty,0,execution==="session_close"?b.c:b.o);
     if(result.fill)await record(result.fill,b,b.t,filledAt,execution,result.qty);
-    cash=result.cash;qty=result.qty;book.target=0;book.decided_at=filledAt;book.last_executed_decision_at=filledAt;
-    await tx`update public.technical_paper_books set target=0,decided_at=${filledAt},last_executed_decision_at=${filledAt} where strategy=${book.strategy}`;
+    cash=result.cash;qty=result.qty;
+    if(resetTarget){book.target=0;book.decided_at=filledAt;book.last_executed_decision_at=filledAt;
+     await tx`update public.technical_paper_books set target=0,decided_at=${filledAt},last_executed_decision_at=${filledAt} where strategy=${book.strategy}`;
+    }
    }
    for(const b of bars){
     const open=Date.parse(b.t),end=new Date(open+15*60000).toISOString();
     if(open<Date.parse(book.started_at)||last&&Date.parse(end)<=Date.parse(last))continue;
     const sessionDate=nyDate(new Date(b.t)),session=sessions.get(sessionDate)!;
     // Do not carry an intraday target to a later session. Recover a missed close at the next observed open.
-    if(intraday&&open>=Date.parse(book.decided_at)&&nyDate(new Date(book.decided_at))!==sessionDate&&(Number(book.target)!==0||qty!==0))await flatten(b,b.t,"overnight_recovery");
+    if(intraday){
+     const stale=Date.parse(book.decided_at)<open&&nyDate(new Date(book.decided_at))!==sessionDate;
+     const missedClose=qty!==0&&!!last&&nyDate(new Date(last))!==sessionDate;
+     if((stale&&(Number(book.target)!==0||qty!==0))||missedClose)await flatten(b,b.t,"overnight_recovery",stale);
+    }
     if(open>=Date.parse(book.decided_at)&&book.last_executed_decision_at!==book.decided_at){
      if(directional){
       const result=signedRebalance(cash,qty,Number(book.target),b.o);
@@ -66,7 +72,10 @@ export async function syncTechnicalPaper(now=new Date()){
      await tx`update public.technical_paper_books set last_executed_decision_at=${book.decided_at} where strategy=${book.strategy}`;
     }
     // Scheduled close is known before the session; fill at the observed closing bar price.
-    if(intraday&&nyMinutes(new Date(b.t))+15===parseHHMM(session.close)&&open>=Date.parse(book.decided_at)&&(qty!==0||Number(book.target)!==0))await flatten(b,end,"session_close");
+    if(intraday&&nyMinutes(new Date(b.t))+15===parseHHMM(session.close)){
+     const reset=Date.parse(book.decided_at)<=Date.parse(end);
+     if(qty!==0||(reset&&Number(book.target)!==0))await flatten(b,end,"session_close",reset);
+    }
     await tx`insert into public.technical_paper_marks(strategy,bar_end,value) values(${book.strategy},${end},${cash+qty*b.c}) on conflict do nothing`;
     last=end;mark=b.c;
    }
