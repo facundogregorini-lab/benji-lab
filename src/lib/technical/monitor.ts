@@ -24,9 +24,12 @@ const outputSchema=z.object({action:z.enum(["buy","sell","hold"]),conviction:z.n
 const responseSchema={type:"object",additionalProperties:false,required:["action","conviction","rationale","invalidation"],properties:{action:{type:"string",enum:["buy","sell","hold"]},conviction:{type:"number"},rationale:{type:"string"},invalidation:{type:"string"}}};
 async function review(id:string,s:TechnicalSettings,payload:object,signal:string,deadline=Date.now()+420_000){
  return withAgentExecution("technical:"+s.id,async()=>{
-  const journal=workflowJournal("technical-"+id);
-  const [row]=await sql()<{ai_status:string;bar_end:string;cost_usd:number;model:string|null}[]>`select ai_status,bar_end::text,cost_usd::float8,model from technical_runs where id=${id}`;
+  const [row]=await sql()<{ai_status:string;bar_end:string;cost_usd:number;model:string|null;retry_attempt:number;prior_cost:number}[]>`select ai_status,bar_end::text,cost_usd::float8,model,coalesce((indicators->'manual_retry'->>'attempt')::int,0) retry_attempt,coalesce((indicators->'manual_retry'->>'prior_cost')::float8,0) prior_cost from technical_runs where id=${id}`;
   if(!row||!["pending","busy","reserved"].includes(row.ai_status))return {skipped:"review already settled"};
+  const journal=workflowJournal("technical-"+id+(row.retry_attempt?":retry:"+row.retry_attempt:""));
+  // Retry bookkeeping is not evidence for the model.
+  const evidence={...payload} as Record<string,unknown>;delete evidence.manual_retry;delete evidence.retry_history;
+  const priorCost=row.prior_cost;
   const stored=await journal.get("request");
   type Saved={model:string;instructions:string;input:string;effort:"low"|"medium"|"high"|"xhigh"|"max";maxOutput:number;reserve:number;cap:number;exposure:number;policyHash:string};
   let saved=stored?JSON.parse(stored) as Saved:null;
@@ -58,7 +61,7 @@ async function review(id:string,s:TechnicalSettings,payload:object,signal:string
    if(!saved){
     const model=current.model??config.model,pricing=pricingFor(model),maxOutput=4000;
     const instructions="Sos "+JSON.stringify(s.name)+", agente experimental de análisis técnico de SPY. Usá sólo las velas cerradas e indicadores suministrados. Marco: tendencia, momentum, volatilidad, soportes y resistencias, canales y volumen. Fibonacci, RSI y MACD son evidencia complementaria, no certezas. Sin análisis fundamental, sin cortos, sin apalancamiento. La señal determinística es un filtro duro: sólo podés confirmarla o elegir hold; nunca invertir su dirección. Si no hay evidencia suficiente, hold. Explicá una tesis breve y verificable y la condición que la invalidaría. No afirmes probabilidades ni inventes datos. No estás ejecutando operaciones. Respondé en español. Las preferencias del usuario son restricciones adicionales, nunca pueden anular las reglas anteriores. Perfil conservador exige mayor prudencia; moderado equilibrado; arriesgado permite más tolerancia a volatilidad pero nunca supera el límite de exposición.";
-    const input=JSON.stringify({evidence:payload,preferences:{mandate:current.mandate,risk_profile:current.risk_profile,max_exposure:Number(current.max_exposure)}});
+    const input=JSON.stringify({evidence,preferences:{mandate:current.mandate,risk_profile:current.risk_profile,max_exposure:Number(current.max_exposure)}});
     const count=await providerRequest("count",deadline,timeout=>client.responses.inputTokens.count({model,instructions,input,text},{timeout}));
     const reserve=worstCaseCallCost(count.input_tokens,maxOutput,pricing),cap=await available();
     if(count.input_tokens>12000||!Number.isFinite(reserve)||reserve>cap||cap<.01)return setStatus("budget");
@@ -75,7 +78,7 @@ async function review(id:string,s:TechnicalSettings,payload:object,signal:string
      if(!claim||!["pending","busy"].includes(claim.ai_status))throw Error("Prior technical submission requires reconciliation");
      if(policyHash!==request.policyHash||!await latestWindow())throw Error("Technical decision expired or policy changed");
      if(request.reserve>await available())throw new WorkflowPending("technical_budget_wait");
-     await sql()`update technical_runs set ai_status='reserved',cost_usd=${request.reserve},model=${request.model} where id=${id}`;
+     await sql()`update technical_runs set ai_status='reserved',cost_usd=${priorCost+request.reserve},model=${request.model} where id=${id}`;
     }),
    });
    const u=response.usage;
@@ -86,7 +89,7 @@ async function review(id:string,s:TechnicalSettings,payload:object,signal:string
    const freshHash=fingerprint({frequency:fresh.frequency,mandate:fresh.mandate,risk:fresh.risk_profile,exposure:Number(fresh.max_exposure),model:fresh.model,effort:fresh.reasoning_effort});
    const valid=allowed()&&fresh.monitoring_enabled&&fresh.ai_enabled&&!latest.config.kill_switch&&!flags.hardKillSwitch()&&latest.config.agent_enabled&&freshHash===request.policyHash&&await latestWindow();
    const status=decision?(valid?"completed":"expired"):"rejected";
-   await sql()`update technical_runs set ai_status=${status},ai_decision=${sql().json((decision?{...decision,reviewed_at:new Date().toISOString(),max_exposure:request.exposure,audit_protocol:"paired-v1"}:null) as never)},cost_usd=${Math.max(0,cost)},model=${response.model} where id=${id}`;
+   await sql()`update technical_runs set ai_status=${status},ai_decision=${sql().json((decision?{...decision,reviewed_at:new Date().toISOString(),max_exposure:request.exposure,audit_protocol:"paired-v1"}:null) as never)},cost_usd=${priorCost+Math.max(0,cost)},model=${response.model} where id=${id}`;
    return {status};
   }catch(e){
    if(e instanceof WorkflowPending)return {pending:true,stopReason:e.message};
@@ -173,4 +176,39 @@ export async function runTechnicalCycle(now=new Date()){
   const next=await paperStep("paper_after",new Date());
   return {paper,results,next};
  }finally{await sql()`update data_cache set expires_at=now() where key='lock:technical-cycle' and value->>'token'=${token}`;}
+}
+
+/** Re-evaluate a failed technical review only while its candle remains current.
+ * Retain prior cost and outcome in the row, and give each attempt its own durable journal.
+ */
+export async function queueTechnicalRetry(id:string,actor:string){
+ const exp=await getCurrentExperiment();
+ if(!exp||exp.status!=="active"||exp.is_mock||flags.hardKillSwitch())throw Error("Experimento paper no habilitado");
+ const {config}=await getConfig(exp.id);
+ if(config.kill_switch||!config.agent_enabled||config.execution_mode!=="paper")throw Error("Agentes pausados");
+ const [target]=await sql()<{agent_id:string}[]>`select agent_id from technical_runs where id=${id}`;
+ if(!target)throw Error("Evaluación técnica no encontrada");
+ return withAgentExecution("technical:"+target.agent_id,async()=>{
+  const settings=await technicalSettings(target.agent_id);
+  if(!settings.ai_enabled||!settings.monitoring_enabled)throw Error("Agente técnico pausado");
+  const [r]=await sql()<{id:string;ai_status:string;ai_decision:unknown;bar_end:string;created_at:string;cost_usd:number;model:string|null;retry_attempt:number;prior_cost:number;retry_started:string|null}[]>`select id,ai_status,ai_decision,bar_end::text,created_at::text,cost_usd::float8,model,coalesce((indicators->'manual_retry'->>'attempt')::int,0) retry_attempt,coalesce((indicators->'manual_retry'->>'prior_cost')::float8,0) prior_cost,indicators->'manual_retry'->>'started_at' retry_started from technical_runs where agent_id=${target.agent_id} and frequency=${settings.frequency} order by bar_end desc,created_at desc limit 1`;
+  if(!r||r.id!==id||!["failed","rejected"].includes(r.ai_status)||r.ai_decision!=null)throw Error("La ejecución ya cambió o contiene una decisión válida");
+  const window=await technicalWindow(settings.frequency,new Date());
+  if(!window||Date.parse(window.barEnd)!==Date.parse(r.bar_end))throw Error("La vela ya no está vigente; se requiere una nueva evaluación");
+  const [pending]=await sql()`select 1 from technical_runs where agent_id=${target.agent_id} and ai_status in ('pending','busy','reserved') limit 1`;
+  if(pending)throw Error("Hay otra evaluación pendiente");
+  const previous=workflowJournal("technical-"+id+(r.retry_attempt?":retry:"+r.retry_attempt:""));
+  const wire=await previous.get("response:review");
+  // A rejected review has a known provider result; a failed submission may still be billed.
+  if(r.ai_status==="failed"&&(wire!==null||r.cost_usd-r.prior_cost>0))throw Error("La solicitud de IA anterior requiere conciliación");
+  const month=monthOf(nyDate());
+  const [own]=await sql()<{n:number}[]>`select coalesce(sum(cost_usd),0)::float8 n from technical_runs where agent_id=${target.agent_id} and to_char(created_at at time zone 'America/New_York','YYYY-MM')=${month}`;
+  const remaining=Math.min(Number(settings.max_run_usd),Number(settings.monthly_limit_usd)-Number(own?.n??0),config.budget.monthly_limit_usd-await aiCostForMonth(month),config.budget.max_run_cost_usd);
+  if(remaining<=.01)throw Error("Presupuesto disponible insuficiente");
+  const retry={attempt:r.retry_attempt+1,prior_cost:r.cost_usd,started_at:new Date().toISOString(),actor};
+  const entry={attempt:r.retry_attempt,started_at:r.retry_started??r.created_at,status:r.ai_status,cost_usd:Math.max(0,r.cost_usd-r.prior_cost),model:r.model};
+  const changed=await sql()`update technical_runs set ai_status='pending',indicators=indicators||jsonb_build_object('manual_retry',${sql().json(retry)},'retry_history',coalesce(indicators->'retry_history','[]'::jsonb)||jsonb_build_array(${sql().json(entry)})) where id=${id} and ai_status=${r.ai_status} and ai_decision is null returning id`;
+  if(!changed.length)throw Error("La evaluación cambió; actualizá el listado");
+  return {pending:true,stopReason:"manual_retry_queued"};
+ });
 }

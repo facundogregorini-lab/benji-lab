@@ -15,7 +15,7 @@ import { mockAnalysis } from "@/lib/agent/mock";
 import type { Analysis } from "@/lib/agent/schema";
 import { costUsd, type Pricing, type Usage } from "@/lib/agent/pricing";
 import { evaluateProposals, type Proposal } from "@/lib/risk/engine";
-import { monthOf, nyDate } from "@/lib/calendar/time";
+import { monthOf, nyDate, nyMinutes, parseHHMM } from "@/lib/calendar/time";
 import { getBroker } from "@/lib/brokers";
 import { sourcesInUse, priceSource } from "@/lib/intelligence/sources";
 import { replayLedger } from "@/lib/portfolio/ledger";
@@ -24,8 +24,8 @@ import { resolveRisk } from "./risk-policy";
 import {hybridEvidence,HYBRID_POLICY} from "./hybrid-evidence";
 import { configForAgent,profileFor,eligibleAgents,isInternalAgent } from "./agent-routing";
 import { withParticipantAccount } from "./agent-accounts";
-import { calendarAround } from "@/lib/calendar/market";
-import { isRebalanceDay } from "@/lib/calendar/schedule";
+import { calendarAround, tradingDayInfo } from "@/lib/calendar/market";
+import { isRebalanceDay, previousTradingDay } from "@/lib/calendar/schedule";
 
 export interface AnalysisOptions {
   runType: "daily" | "weekly" | "monthly" | "manual";
@@ -36,6 +36,8 @@ export interface AnalysisOptions {
   actor?: string;
   deadline?: number;
   internalOnly?:boolean;
+  retryOf?:string;
+  queueOnly?:boolean;
 }
 
 export function pricingFor(model: string): Pricing {
@@ -181,14 +183,21 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   // Presupuesto mensual estricto.
   const spent = await aiCostForMonth(monthOf(nyDate()));
   let remaining = Math.min(config.budget.monthly_limit_usd - spent,profile ? profile.monthly_limit_usd-await aiCostForMonth(monthOf(nyDate()),ai.id):Infinity);
-  const [existing]=await sql()<{id:string;status:string;dry_run:boolean;settings_version:number;prompt_version:string;agent_config:Record<string,unknown>}[]>`
-    select id,status,dry_run,settings_version,prompt_version,agent_config from agent_runs where participant_id=${ai.id} and trading_date=${opts.tradingDate} and run_type=${opts.runType} and agent_config->>'workflow_version'='2' and (status='running' or (${opts.runType!=="manual"} and status='failed' and dry_run=${dryRun})) order by started_at desc limit 1`;
+  const existingRows=await sql()<{id:string;status:string;dry_run:boolean;settings_version:number;prompt_version:string;agent_config:Record<string,unknown>}[]>`
+    select id,status,dry_run,settings_version,prompt_version,agent_config from agent_runs where participant_id=${ai.id} and trading_date=${opts.tradingDate} and run_type=${opts.runType} and agent_config->>'workflow_version'='2' and (status='running' or (${opts.runType!=="manual"} and status in ('failed','succeeded') and dry_run=${dryRun})) order by started_at desc limit 1`;
+  let existing=existingRows.at(0);
+  if(opts.retryOf){
+    if(dryRun||existing?.id!==opts.retryOf||existing.status!=="failed")throw Error("El intento fallido ya no es el último elegible");
+    existing=undefined;
+  }
+  if(existing?.status==="succeeded")return {skipped:"Ya existe un análisis válido para este día y tipo"};
   if(existing?.status==="failed")return {runId:existing.id,ok:false,stopReason:"terminal_workflow_failure_no_automatic_resubmit"};
   if(existing){
     if(existing.dry_run!==dryRun||existing.settings_version!==settingsVersion||existing.prompt_version!==PROMPT_VERSION)return {runId:existing.id,pending:true,stopReason:"workflow_configuration_changed_review_required"};
     remaining=Number(existing.agent_config.budget_at_start);
     if(!Number.isFinite(remaining)||remaining<=0)throw Error("Invalid persisted workflow budget");
   }
+  if(opts.retryOf&&remaining<=0.01)throw Error("Presupuesto mensual agotado");
   if (!existing && !useMockAgent && remaining <= 0.01) {
     await sql()`insert into agent_runs (experiment_id, participant_id, run_type, trading_date, status, is_mock, dry_run, model_requested, prompt_version, agent_config, settings_version, skip_reason, finished_at)
       values (${exp.id}, ${ai.id}, ${opts.runType}, ${opts.tradingDate}, 'skipped', ${isMock}, ${dryRun}, ${config.model}, ${PROMPT_VERSION}, ${sql().json({})}, ${settingsVersion}, ${`Presupuesto mensual agotado (${spent.toFixed(2)} USD)`}, now())
@@ -202,6 +211,7 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   const effort = weekly ? config.reasoning_effort_weekly : config.reasoning_effort_daily;
   const agentConfig = {
     workflow_version: 2,
+    ...(opts.retryOf?{retry_of:opts.retryOf,retry_actor:opts.actor??"admin"}:{}),
     budget_at_start: remaining,
     reasoning_effort: effort,
     research:config.research,
@@ -230,6 +240,7 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
     on conflict do nothing returning id`;
   if (!ins[0]) return { skipped: "Ya existe un análisis para este día y tipo" };
   const runId = ins[0].id;
+  if(opts.queueOnly)return {runId,pending:true,stopReason:"manual_retry_queued"};
 
   try {
     return await analyze(runId, exp.id, ai, config, settingsVersion, opts, { dryRun, isMock, useMockAgent, remaining, agentConfig, resumed:!!existing });
@@ -526,4 +537,35 @@ async function analyze(
     costUsd: cost,
     modelResolved,
   };
+}
+
+/** Owner-requested retry, not a blind provider POST or a replay of broker orders.
+ * Create a fresh scheduled workflow for the same current session. Cron resumes it.
+ */
+export async function queueAnalysisRetry(runId:string,actor:string){
+ const exp=await getCurrentExperiment(),today=nyDate();
+ if(!exp||exp.status!=="active"||exp.is_mock||flags.hardKillSwitch())throw Error("Experimento paper no habilitado");
+ const session=await tradingDayInfo(today);
+ if(!session||nyMinutes()>parseHHMM(session.close)-60)throw Error("La sesión ya no admite un nuevo análisis; esperá la próxima ventana");
+ const {config}=await getConfig(exp.id);
+ if(config.kill_switch||!config.agent_enabled||config.execution_mode!=="paper")throw Error("Agentes pausados");
+ const [failed]=await sql()<{participant_id:string;trading_date:string;run_type:AnalysisOptions["runType"];agent_config:Record<string,unknown>}[]> `select participant_id,trading_date::text,run_type,agent_config from agent_runs where id=${runId} and experiment_id=${exp.id} and status='failed' and not is_mock and not dry_run`;
+ if(!failed||failed.trading_date!==today||!["daily","weekly","monthly"].includes(failed.run_type))throw Error("Sólo se puede reintentar un análisis programado fallido de la sesión vigente");
+ const ai=eligibleAgents(await getParticipants(exp.id),config,today).find(p=>p.id===failed.participant_id);
+ if(!ai)throw Error("Agente no elegible");
+ return withAgentExecution(ai.id,async()=>{
+   const [latest]=await sql()<{id:string;status:string}[]> `select id,status from agent_runs where experiment_id=${exp.id} and participant_id=${ai.id} and not is_mock and not dry_run order by started_at desc,id desc limit 1`;
+   if(latest?.id!==runId||latest.status!=="failed")throw Error("La ejecución ya cambió; actualizá el listado");
+   const [running]=await sql()`select 1 from agent_runs where participant_id=${ai.id} and status='running' limit 1`;
+   if(running)throw Error("El agente tiene otra ejecución en curso");
+   const [orders]=await sql()`select 1 from orders o where not o.is_mock and o.participant_id=${ai.id} and (o.status in ('pending','submitted','accepted','partially_filled') or exists(select 1 from decisions d where d.id=o.decision_id and d.run_id=${runId})) limit 1`;
+   if(orders)throw Error("Hay órdenes que requieren conciliación; no se reintenta el análisis");
+   const [unsettled]=await sql()`select 1 from data_cache c where c.source='ai-budget-reservation-v1' and c.key like ${"budget:agent:"+runId+":%"} and not exists(select 1 from ai_usage u where u.run_id=${runId} and u.response_id=c.value->>'responseId') limit 1`;
+   if(unsettled)throw Error("Hay una solicitud de IA sin conciliar; no se duplica el consumo");
+   const [prep]=await sql()<{status:string}[]> `select status from job_runs where job='prepare' and run_key=${today}`;
+   if(prep?.status!=="succeeded")throw Error("La preparación de datos de hoy todavía no terminó");
+   const cutoff=previousTradingDay(await calendarAround(today),today);
+   if(!cutoff)throw Error("No hay cierre previo verificable");
+   return runAnalysisFor(ai,{runType:failed.run_type,tradingDate:today,cutoffDate:cutoff,isScheduledRebalance:failed.agent_config.is_scheduled_rebalance===true,actor,retryOf:runId,queueOnly:true});
+ });
 }
