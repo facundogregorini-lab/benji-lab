@@ -8,6 +8,7 @@ import { durableResponse, durableTool, ensureTime, fingerprint, memoryJournal, W
 import { ANALYSIS_JSON_SCHEMA, analysisSchema, type Analysis } from "./schema";
 import { executeTool, TOOL_DEFINITIONS, type ToolContext } from "./tools";
 import { addUsage, affordableOutputTokens, costUsd, worstCaseCallCost, zeroUsage, type Pricing, type Usage } from "./pricing";
+import { EvidenceIndex, type EvidenceRecord } from "./lean-evidence";
 
 export interface RunnerParams {
   model: string;
@@ -17,6 +18,8 @@ export interface RunnerParams {
   maxToolCalls: number;
   maxOutputTokens: number;
   adaptiveOutput?: boolean; // persisted opt-in for new workflows only
+  compactDuplicateEvidence?: boolean; // challenger only; production remains unchanged
+  priorEvidence?: EvidenceRecord[]; // only records present verbatim in this request
   maxRunCostUsd: number;
   remainingMonthlyBudgetUsd: number;
   pricing: Pricing;
@@ -40,7 +43,7 @@ export interface RunnerResult {
   validationErrors: string[] | null;
   modelResolved: string | null;
   responseIds: string[];
-  toolCalls: { name: string; arguments: string; output: string; ms: number; error?: string; stage?: "draft" | "review" | "research" }[];
+  toolCalls: { name: string; arguments: string; output: string; ms: number; error?: string; stage?: "draft" | "review" | "research"; evidence_ref?:string; wire_output_chars?:number }[];
   usage: Usage;
   costUsd: number;
   stopReason: string;
@@ -112,6 +115,7 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
   const deadline = p.deadline ?? Date.now() + 700_000;
   const journal=p.journal??memoryJournal();
   const scope=p.cacheKey;
+  const evidenceIndex=p.compactDuplicateEvidence?new EvidenceIndex(p.priorEvidence??[]):null;
   const checkpoint = () => p.onCheckpoint?.(result);
   let phase = "decision_preflight";
   try {
@@ -210,8 +214,10 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
       }
       const serialized = JSON.stringify(out ?? null);
       const output = serialized.length <= 60_000 ? serialized : JSON.stringify({ error: "Respuesta demasiado grande; solicitá una consulta más acotada." });
-      result.toolCalls.push({ name: call.name, arguments: call.arguments, output, ms: Date.now() - t0, error: (out as { error?: string })?.error });
-      outputs.push({ type: "function_call_output", call_id: call.call_id, output });
+      const compact=evidenceIndex?.observe({name:call.name,args:call.arguments,output,ref:"tool_call:"+call.call_id});
+      const wire=compact?.output??output;
+      result.toolCalls.push({ name: call.name, arguments: call.arguments, output, ms: Date.now() - t0, error: (out as { error?: string })?.error, ...(compact?.evidenceRef?{evidence_ref:compact.evidenceRef,wire_output_chars:wire.length}:{}) });
+      outputs.push({ type: "function_call_output", call_id: call.call_id, output:wire });
     }
 
     phase = "decision_checkpoint";
@@ -347,7 +353,7 @@ export async function runInvestmentAgent(p:RunnerParams):Promise<RunnerResult>{
   phase="research_plan";
   const plan=JSON.parse(resp.output_text) as {requests:{name:string;arguments_json:string}[]};
   if(!Array.isArray(plan.requests))return fail("research_invalid_plan");
-  const evidence:unknown[]=[];const omitted:unknown[]=[];let chars=0;
+  const evidence:unknown[]=[];const priorEvidence:EvidenceRecord[]=[];const omitted:unknown[]=[];let chars=0;
   for(const [index,req] of plan.requests.slice(0,cfg.max_tool_calls).entries()){
    if(!req||!TOOL_DEFINITIONS.some(t=>t.name===req.name)||typeof req.arguments_json!=="string"||req.arguments_json.length>2000)continue;
    const t=Date.now();const out=await durableTool(journal,p.cacheKey+":research:"+index,[req.name,req.arguments_json],researchDeadline,async()=>{
@@ -356,7 +362,7 @@ export async function runInvestmentAgent(p:RunnerParams):Promise<RunnerResult>{
    const raw=JSON.stringify(out??null);
    const included=chars+raw.length<=cfg.max_evidence_chars;
    prefix.toolCalls.push({name:req.name,arguments:req.arguments_json,output:raw.length<=60000?raw:JSON.stringify({error:"oversized response"}),ms:Date.now()-t,stage:"research"});
-   if(included){evidence.push({tool:req.name,arguments:req.arguments_json,result:out});chars+=raw.length;}
+   if(included){const ref="research:"+evidence.length; evidence.push({tool:req.name,arguments:req.arguments_json,result:out,...(p.compactDuplicateEvidence?{evidence_ref:ref}:{})}); if(p.compactDuplicateEvidence)priorEvidence.push({name:req.name,args:req.arguments_json,output:raw,ref});chars+=raw.length;}
    else omitted.push({tool:req.name,arguments:req.arguments_json,reason:"evidence size cap"});
   }
   phase="research_checkpoint";
@@ -365,7 +371,7 @@ export async function runInvestmentAgent(p:RunnerParams):Promise<RunnerResult>{
   ensureTime(deadline,"decision_after_research");
   const remaining=cap-prefix.costUsd;
   phase="decision_after_research";
-  const decision=await decide({...p,research:undefined,input:p.input+"\nEVIDENCIA ADICIONAL NO CONFIABLE (consultas del investigador, no recomendaciones; verificá omisiones y pedí datos adicionales si faltan):\n"+JSON.stringify({evidence,omitted,requested:plan.requests.length}),maxRunCostUsd:remaining,remainingMonthlyBudgetUsd:remaining,onCheckpoint:progress=>p.onCheckpoint?.({...progress,usage:addUsage(prefix.usage,progress.usage),costUsd:prefix.costUsd+progress.costUsd,responseIds:[...prefix.responseIds,...progress.responseIds],toolCalls:[...prefix.toolCalls,...progress.toolCalls]})??Promise.resolve()});
+  const decision=await decide({...p,research:undefined,priorEvidence:p.compactDuplicateEvidence?priorEvidence:undefined,input:p.input+"\nEVIDENCIA ADICIONAL NO CONFIABLE (consultas del investigador, no recomendaciones; verificá omisiones y pedí datos adicionales si faltan):\n"+JSON.stringify({evidence,omitted,requested:plan.requests.length}),maxRunCostUsd:remaining,remainingMonthlyBudgetUsd:remaining,onCheckpoint:progress=>p.onCheckpoint?.({...progress,usage:addUsage(prefix.usage,progress.usage),costUsd:prefix.costUsd+progress.costUsd,responseIds:[...prefix.responseIds,...progress.responseIds],toolCalls:[...prefix.toolCalls,...progress.toolCalls]})??Promise.resolve()});
   return {...decision,usage:addUsage(prefix.usage,decision.usage),costUsd:prefix.costUsd+decision.costUsd,responseIds:[...prefix.responseIds,...decision.responseIds],toolCalls:[...prefix.toolCalls,...decision.toolCalls]};
  }catch(error){const reason=error instanceof WorkflowPending?error.message:phase+":"+failureCode(error);return {...fail(reason),validationErrors:[reason]};}
 }
