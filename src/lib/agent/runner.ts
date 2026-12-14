@@ -7,7 +7,7 @@ import { failureCode, providerRequest } from "./reliability";
 import { durableResponse, durableTool, ensureTime, fingerprint, memoryJournal, WorkflowPending, type ExecutionJournal } from "./background";
 import { ANALYSIS_JSON_SCHEMA, analysisSchema, type Analysis } from "./schema";
 import { executeTool, TOOL_DEFINITIONS, type ToolContext } from "./tools";
-import { addUsage, costUsd, worstCaseCallCost, zeroUsage, type Pricing, type Usage } from "./pricing";
+import { addUsage, affordableOutputTokens, costUsd, worstCaseCallCost, zeroUsage, type Pricing, type Usage } from "./pricing";
 
 export interface RunnerParams {
   model: string;
@@ -16,6 +16,7 @@ export interface RunnerParams {
   reasoningEffort: "low" | "medium" | "high" | "xhigh" | "max";
   maxToolCalls: number;
   maxOutputTokens: number;
+  adaptiveOutput?: boolean; // persisted opt-in for new workflows only
   maxRunCostUsd: number;
   remainingMonthlyBudgetUsd: number;
   pricing: Pricing;
@@ -129,16 +130,24 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
 
   // Count the actual request, including tools, schema and accumulated conversation.
   // Fail closed if counting is unavailable; never silently use an optimistic estimate.
-  const countCost = async (input: OpenAI.Responses.ResponseInput, previous_response_id?: string) => {
+  const countCost = async (input: OpenAI.Responses.ResponseInput, previous_response_id?: string, outputTokens=p.maxOutputTokens) => {
     const count = await countInput(journal,{
       model: base.model, instructions: base.instructions, tools: base.tools, text: base.text,
       input, ...(previous_response_id ? { previous_response_id } : {}),
     },deadline);
     if(count>(p.maxInputTokens??120000)) return Infinity;
-    return worstCaseCallCost(count, p.maxOutputTokens, p.pricing);
+    return worstCaseCallCost(count, outputTokens, p.pricing);
   };
+  const plan = async (input:OpenAI.Responses.ResponseInput, previous:string|undefined, available:number, preferred:number) => {
+    if(!p.adaptiveOutput)return {tokens:p.maxOutputTokens,cost:await countCost(input,previous)};
+    const inputCost=await countCost(input,previous,0);
+    const tokens=affordableOutputTokens(inputCost,available,preferred,p.pricing);
+    return {tokens,cost:tokens?inputCost+tokens*p.pricing.output/1e6:Infinity};
+  };
+  const toolOutputLimit=Math.min(p.maxOutputTokens,32000);
   const initialInput: OpenAI.Responses.ResponseInput = [{ role: "user", content: p.input }];
-  const initialCost=await countCost(initialInput);
+  const first=await plan(initialInput,undefined,capUsd,p.maxToolCalls>0?toolOutputLimit:p.maxOutputTokens);
+  const initialCost=first.cost;
   if (initialCost > capUsd) {
     result.stopReason = `Presupuesto insuficiente para la primera llamada (tope ${capUsd.toFixed(2)} USD)`;
     return result;
@@ -146,11 +155,13 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
 
   let toolBudget = p.maxToolCalls;
   phase = "decision_initial_request";
-  let resp = await generate(p,journal,scope+":decision:0",{
-    ...base,
+  let request:OpenAI.Responses.ResponseCreateParamsNonStreaming={
+    ...base,max_output_tokens:first.tokens,
     input: initialInput,
     tool_choice: toolBudget > 0 ? "auto" : "none",
-  },deadline,initialCost);
+  };
+  let resp = await generate(p,journal,scope+":decision:0",request,deadline,initialCost);
+  let recovered=false;
 
   for (let round = 0; round < 40; round++) {
     result.responseIds.push(resp.id);
@@ -166,9 +177,24 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
       return result;
     }
 
-    if(resp.status!=="completed"){result.stopReason=`Respuesta ${resp.status ?? "desconocida"}: ${resp.incomplete_details?.reason ?? resp.error?.code ?? "sin código"}`;return result;}
+    if(resp.status!=="completed"){
+      // The provider explicitly closed this response; never repeat an uncertain submission.
+      // Retry once, with the same evidence and prior completed response, and no extra tools.
+      if(p.adaptiveOutput&&!recovered&&round<39&&resp.status==="incomplete"&&resp.incomplete_details?.reason==="max_output_tokens"&&Array.isArray(request.input)){
+        const recovery=await plan(request.input,request.previous_response_id??undefined,capUsd-result.costUsd,p.maxOutputTokens);
+        if(recovery.tokens>(request.max_output_tokens??0)&&result.costUsd+recovery.cost<=capUsd){
+          recovered=true;
+          phase="decision_truncation_recovery";
+          request={...request,max_output_tokens:recovery.tokens,tool_choice:"none"};
+          resp=await generate(p,journal,scope+":decision:recovery",request,deadline,recovery.cost);
+          continue;
+        }
+      }
+      result.stopReason=`Respuesta ${resp.status ?? "desconocida"}: ${resp.incomplete_details?.reason ?? resp.error?.code ?? "sin código"}`;return result;
+    }
     const calls = resp.output.filter((o): o is OpenAI.Responses.ResponseFunctionToolCall => o.type === "function_call");
     if (!calls.length) break;
+    if(recovered){result.stopReason="unexpected_tool_call_in_recovery";return result;}
 
     const outputs: OpenAI.Responses.ResponseInputItem[] = [];
     for (const call of calls) {
@@ -196,19 +222,23 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
       return result;
     }
     phase = "decision_token_count";
-    const nextCost = await countCost(outputs, resp.id);
-    const forceFinal = toolBudget <= 0 || result.costUsd + 2 * nextCost > capUsd;
+    const available=capUsd-result.costUsd;
+    const next=await plan(outputs,resp.id,available,toolOutputLimit);
+    const forceFinal = toolBudget <= 0 || result.costUsd + 2 * next.cost > capUsd;
+    const selected=forceFinal&&p.adaptiveOutput?await plan(outputs,resp.id,available,p.maxOutputTokens):next;
+    const nextCost=selected.cost;
     if (result.costUsd + nextCost > capUsd) {
       result.stopReason = `Tope de costo alcanzado (${result.costUsd.toFixed(4)} / ${capUsd.toFixed(2)} USD)`;
       return result;
     }
     phase = "decision_followup_request";
-    resp = await generate(p,journal,scope+":decision:"+(round+1),{
-      ...base,
+    request={
+      ...base,max_output_tokens:selected.tokens,
       previous_response_id: resp.id,
       input: outputs,
       tool_choice: forceFinal ? "none" : "auto",
-    },deadline,nextCost);
+    };
+    resp = await generate(p,journal,scope+":decision:"+(round+1),request,deadline,nextCost);
   }
 
   if (resp.status !== "completed") {
