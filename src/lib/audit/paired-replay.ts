@@ -1,5 +1,5 @@
 /** Paired prospective technical controls. Identical timing, fees, starting capital and bars. */
-export type PairedEvent={at:string;signal:"buy"|"sell"|"hold";action:"buy"|"sell"|"hold";exposure:number;cost:number};
+export type PairedEvent={at:string;signal:"buy"|"sell"|"hold";action:"buy"|"sell"|"hold"|"flat";exposure:number;cost:number};
 export type ReplayBar={t:string;o:number;c:number};
 export function replayPaired(events:PairedEvent[],bars:ReplayBar[],initial=10000,feeRate=.001){
  const queue=[...events].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
@@ -7,7 +7,7 @@ export function replayPaired(events:PairedEvent[],bars:ReplayBar[],initial=10000
  const make=()=>({cash:initial,shares:0,target:0,dirty:false,trades:0});
  const rule=make(),ai=make();let next=0,eligible=0;
  const set=(book:ReturnType<typeof make>,action:PairedEvent["action"],exposure:number)=>{
-  const target=action==="buy"?exposure:action==="sell"?0:book.target;
+  const target=action==="buy"?exposure:action==="sell"||action==="flat"?0:book.target;
   if(target!==book.target){book.target=target;book.dirty=true;}
  };
  const fill=(book:ReturnType<typeof make>,price:number)=>{
