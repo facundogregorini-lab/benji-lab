@@ -9,7 +9,7 @@ export function exposureCap(id:string,frequency:Frequency,configured:number){
 }
 export function signedTarget(id:string,frequency:Frequency,configured:number,action:string):number|null{
  const cap=exposureCap(id,frequency,configured);
- return action==="buy"?cap:action==="sell"?(directionalEnabled(id)?-cap:0):null;
+ return action==="buy"?cap:action==="sell"?(directionalEnabled(id)?-cap:0):action==="flat"&&directionalEnabled(id)?0:null;
 }
 export function roundShares(n:number){return Math.trunc(n*1e8)/1e8;}
 export type PaperFill={side:"buy"|"sell";shares:number;price:number;fee:number};
