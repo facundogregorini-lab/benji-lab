@@ -16,9 +16,9 @@ export function alignedWindow(series:Record<string,Point[]>,benchmark:Point[],cu
 }
 type TechnicalReview={signal:string;action:string|null;ai_status:string;cost:number};
 export function incrementalReview(rows:TechnicalReview[]){
- const valid=rows.filter(r=>r.ai_status==="completed"&&["buy","sell","hold"].includes(r.action??""));
+ const valid=rows.filter(r=>r.ai_status==="completed"&&["buy","sell","hold","flat"].includes(r.action??""));
  const overrides=valid.filter(r=>r.action!==r.signal);
- const vetoes=overrides.filter(r=>r.action==="hold"&&r.signal!=="hold");
+ const vetoes=overrides.filter(r=>(r.action==="hold"&&r.signal!=="hold")||r.action==="flat");
  return {attempts:rows.length,valid:valid.length,failedOrPending:rows.length-valid.length,confirmed:valid.length-overrides.length,vetoes:vetoes.length,invalidOverrides:overrides.length-vetoes.length,aiCostUsd:rows.reduce((s,r)=>s+Number(r.cost||0),0),pnlIncrement:null,limitation:"Paired decisions on identical inputs; counterfactual execution return is not measured. Confirmation is not evidence of alpha."};
 }
 type Metric={id:string;score:number|null;checks:{label:string;ok:boolean}[]};
