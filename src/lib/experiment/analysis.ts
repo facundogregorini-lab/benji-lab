@@ -183,8 +183,9 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   // Presupuesto mensual estricto.
   const spent = await aiCostForMonth(monthOf(nyDate()));
   let remaining = Math.min(config.budget.monthly_limit_usd - spent,profile ? profile.monthly_limit_usd-await aiCostForMonth(monthOf(nyDate()),ai.id):Infinity);
-  let [existing]=await sql()<{id:string;status:string;dry_run:boolean;settings_version:number;prompt_version:string;agent_config:Record<string,unknown>}[]>`
+  const existingRows=await sql()<{id:string;status:string;dry_run:boolean;settings_version:number;prompt_version:string;agent_config:Record<string,unknown>}[]>`
     select id,status,dry_run,settings_version,prompt_version,agent_config from agent_runs where participant_id=${ai.id} and trading_date=${opts.tradingDate} and run_type=${opts.runType} and agent_config->>'workflow_version'='2' and (status='running' or (${opts.runType!=="manual"} and status in ('failed','succeeded') and dry_run=${dryRun})) order by started_at desc limit 1`;
+  let existing=existingRows.at(0);
   if(opts.retryOf){
     if(dryRun||existing?.id!==opts.retryOf||existing.status!=="failed")throw Error("El intento fallido ya no es el último elegible");
     existing=undefined;
@@ -196,6 +197,7 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
     remaining=Number(existing.agent_config.budget_at_start);
     if(!Number.isFinite(remaining)||remaining<=0)throw Error("Invalid persisted workflow budget");
   }
+  if(opts.retryOf&&remaining<=0.01)throw Error("Presupuesto mensual agotado");
   if (!existing && !useMockAgent && remaining <= 0.01) {
     await sql()`insert into agent_runs (experiment_id, participant_id, run_type, trading_date, status, is_mock, dry_run, model_requested, prompt_version, agent_config, settings_version, skip_reason, finished_at)
       values (${exp.id}, ${ai.id}, ${opts.runType}, ${opts.tradingDate}, 'skipped', ${isMock}, ${dryRun}, ${config.model}, ${PROMPT_VERSION}, ${sql().json({})}, ${settingsVersion}, ${`Presupuesto mensual agotado (${spent.toFixed(2)} USD)`}, now())
