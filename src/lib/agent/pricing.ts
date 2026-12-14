@@ -15,21 +15,21 @@ export interface Usage {
   reasoning_tokens: number;
 }
 
-/**
- * Costo estimado. Se asume que input_tokens incluye los tokens cacheados; como no está documentado
- * si incluye también los escritos en caché, se toma la interpretación MÁS CARA (conservadora).
- * El costo real debe conciliarse con el panel de facturación de OpenAI.
+/** Estimated token cost. Cached reads, writes and uncached input are mutually exclusive.
+ * https://developers.openai.com/api/docs/guides/prompt-caching
+ * Reasoning tokens are already included in output_tokens.
  */
 export function costUsd(u: Usage, p: Pricing): number {
-  const subset = Math.max(0, u.input_tokens - u.cached_tokens - u.cache_write_tokens) * p.input + u.cache_write_tokens * p.cacheWrite;
-  const separate = Math.max(0, u.input_tokens - u.cached_tokens) * p.input + u.cache_write_tokens * p.cacheWrite;
-  const inputCost = Math.max(subset, separate) + u.cached_tokens * p.cachedInput;
-  return (inputCost + u.output_tokens * p.output) / 1e6;
+  const input = Math.max(0, u.input_tokens);
+  const cached = Math.min(input, Math.max(0, u.cached_tokens));
+  const written = Math.min(input - cached, Math.max(0, u.cache_write_tokens));
+  const uncached = input - cached - written;
+  return (uncached * p.input + cached * p.cachedInput + written * p.cacheWrite + u.output_tokens * p.output) / 1e6;
 }
 
-/** Cota conservadora: input sin descuento, posible escritura en caché adicional y máximo de salida. */
+/** Conservative bound: every input token may be billed at the highest applicable input rate. */
 export function worstCaseCallCost(estimatedInputTokens: number, maxOutputTokens: number, p: Pricing): number {
-  return (estimatedInputTokens * (p.input + p.cacheWrite) + maxOutputTokens * p.output) / 1e6;
+  return (estimatedInputTokens * Math.max(p.input, p.cachedInput, p.cacheWrite) + maxOutputTokens * p.output) / 1e6;
 }
 
 export const addUsage = (a: Usage, b: Usage): Usage => ({
