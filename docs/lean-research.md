@@ -30,3 +30,13 @@ The converter validates source hashes and row counts and preserves raw vs adjust
 
 ## Safety
 Production continues to use Neon for operational data. Keep audit metadata, completed result summaries and immutable evidence; do not move operational orders or credentials into research exports. No bulk export was performed as part of this change.
+
+
+## Cloud-only transition (2026-12-14)
+- Production remains the original Vercel-managed Neon Free project. No existing data, branch, role, or production URL is removed or replaced.
+- A separate research project is required; provisioning directly through Neon was rejected because the organization is Vercel-managed. Provision the separate Free resource from Vercel Storage / Marketplace, without linking or overwriting DATABASE_URL.
+- The server-side RESEARCH_DATABASE_URL connection is independent and has no fallback to the production connection. It is a foundation, not an active migration or a completed DuckDB/Qlib integration.
+- Historical workloads in production are disabled by default. The guard also requires recent actual usage and less than 70% usage before any explicit temporary production opt-in. It does not interrupt paper decisions, order reconciliation, Benji audits, or prospective research evidence. Historical comparisons already recorded remain available.
+- Set NEON_USAGE_API_KEY privately in the server environment with the least available read access to the intended project; never expose it to the browser or commit it. Until telemetry is configured, the dashboard reports unknown and historical processing fails closed. NEON_PRODUCTION_PROJECT_ID identifies production. No synthetic usage counters are displayed.
+- Conservative engineering thresholds use 5 billion transfer bytes and 100 compute-unit hours, rather than assuming the provider's displayed GB/GiB convention. Storage is not currently obtained by this API reader; it must be checked in Neon before migration. API polling is cached for 15 minutes. This is a preventive admission control, not a provider-enforced spending cap.
+- No bulk extraction before a fresh measurement confirms headroom. Use bounded chunk batches, exact source/destination counts, checksums and idempotent resumable checkpoints. Cloud object storage and a suitable compute runner must be verified before moving data; do not use public buckets, Git source files or CI artifacts as a permanent market-data archive. Never delete original research data without an independently verified migration and explicit approval.
