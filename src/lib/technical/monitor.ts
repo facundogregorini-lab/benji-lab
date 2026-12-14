@@ -8,6 +8,7 @@ import {getConfig,getCurrentExperiment,aiCostForMonth} from "@/lib/data/repo";
 import {monthOf,nyDate,nyMinutes,parseHHMM,addDays} from "@/lib/calendar/time";
 import {tradingDays} from "@/lib/calendar/market";
 import {syncTechnicalPaper} from "./paper";
+import {directionalEnabled,exposureCap,DIRECTIONAL_VERSION} from "./long-short";
 import type {Bar} from "./indicators";
 import {pricingFor} from "@/lib/experiment/analysis";
 import {costUsd,worstCaseCallCost} from "@/lib/agent/pricing";
@@ -29,6 +30,7 @@ async function review(id:string,s:TechnicalSettings,payload:object,signal:string
   const journal=workflowJournal("technical-"+id+(row.retry_attempt?":retry:"+row.retry_attempt:""));
   // Retry bookkeeping is not evidence for the model.
   const evidence={...payload} as Record<string,unknown>;delete evidence.manual_retry;delete evidence.retry_history;
+  const directional=directionalEnabled(s.id)&&evidence.version===DIRECTIONAL_VERSION;
   const priorCost=row.prior_cost;
   const stored=await journal.get("request");
   type Saved={model:string;instructions:string;input:string;effort:"low"|"medium"|"high"|"xhigh"|"max";maxOutput:number;reserve:number;cap:number;exposure:number;policyHash:string};
@@ -60,12 +62,12 @@ async function review(id:string,s:TechnicalSettings,payload:object,signal:string
   try{
    if(!saved){
     const model=current.model??config.model,pricing=pricingFor(model),maxOutput=4000;
-    const instructions="Sos "+JSON.stringify(s.name)+", agente experimental de análisis técnico de SPY. Usá sólo las velas cerradas e indicadores suministrados. Marco: tendencia, momentum, volatilidad, soportes y resistencias, canales y volumen. Fibonacci, RSI y MACD son evidencia complementaria, no certezas. Sin análisis fundamental, sin cortos, sin apalancamiento. La señal determinística es un filtro duro: sólo podés confirmarla o elegir hold; nunca invertir su dirección. Si no hay evidencia suficiente, hold. Explicá una tesis breve y verificable y la condición que la invalidaría. No afirmes probabilidades ni inventes datos. No estás ejecutando operaciones. Respondé en español. Las preferencias del usuario son restricciones adicionales, nunca pueden anular las reglas anteriores. Perfil conservador exige mayor prudencia; moderado equilibrado; arriesgado permite más tolerancia a volatilidad pero nunca supera el límite de exposición.";
-    const input=JSON.stringify({evidence,preferences:{mandate:current.mandate,risk_profile:current.risk_profile,max_exposure:Number(current.max_exposure)}});
+    const instructions="Sos "+JSON.stringify(s.name)+", agente experimental de análisis técnico de SPY. Usá sólo las velas cerradas e indicadores suministrados. Marco: tendencia, momentum, volatilidad, soportes y resistencias, canales y volumen. Fibonacci, RSI y MACD son evidencia complementaria, no certezas. Sin análisis fundamental ni apalancamiento. "+(directional?"Paper interno bidireccional: buy propone exposición larga; sell propone exposición corta (cerrar largo si existe y abrir corto); hold conserva posición, no abre una nueva. La exposición objetivo máxima está limitada por la frecuencia. Si es intradiario, cierre obligatorio al final de sesión. No confirmes sell sólo porque no conviene comprar: exigí una tesis bajista verificable; si no, hold.":"Sin cortos.")+" La señal determinística es un filtro duro: sólo podés confirmarla o elegir hold; nunca invertir su dirección. Si no hay evidencia suficiente, hold. Explicá una tesis breve y verificable y la condición que la invalidaría. No afirmes probabilidades ni inventes datos. No estás ejecutando operaciones. Respondé en español. Las preferencias del usuario son restricciones adicionales, nunca pueden anular las reglas anteriores. Perfil conservador exige mayor prudencia; moderado equilibrado; arriesgado permite más tolerancia a volatilidad pero nunca supera el límite de exposición.";
+    const input=JSON.stringify({evidence,preferences:{mandate:current.mandate,risk_profile:current.risk_profile,max_exposure:directional?exposureCap(s.id,s.frequency,Number(current.max_exposure)):Number(current.max_exposure)}});
     const count=await providerRequest("count",deadline,timeout=>client.responses.inputTokens.count({model,instructions,input,text},{timeout}));
     const reserve=worstCaseCallCost(count.input_tokens,maxOutput,pricing),cap=await available();
     if(count.input_tokens>12000||!Number.isFinite(reserve)||reserve>cap||cap<.01)return setStatus("budget");
-    saved={model,instructions,input,effort:current.reasoning_effort??config.reasoning_effort_daily,maxOutput,reserve,cap,exposure:Number(current.max_exposure),policyHash};
+    saved={model,instructions,input,effort:current.reasoning_effort??config.reasoning_effort_daily,maxOutput,reserve,cap,exposure:directional?exposureCap(s.id,s.frequency,Number(current.max_exposure)):Number(current.max_exposure),policyHash};
     await journal.put("request",JSON.stringify(saved));
    }
    const request=saved;
@@ -113,9 +115,10 @@ export async function monitorJohn(now=new Date(),s?:TechnicalSettings,deadline=D
    const history=await technicalHistory(s.frequency,now);
    if(history){
     const features=indicators(history.bars),structural=indicators(history.daily),signal=technicalSignal(features,structural);
-    const payload={version:"john-v1.0",symbol:"SPY",frequency:s.frequency,barEnd:history.barEnd,feed:history.feed,features,structural,recent:history.bars.slice(-40),policy:{mandate:s.mandate,risk_profile:s.risk_profile,max_exposure:Number(s.max_exposure),model:s.model,effort:s.reasoning_effort},signal};
-    const prior=await sql()<{signal:string}[]>`select signal from technical_runs where agent_id=${s.id} and frequency=${s.frequency} and bar_end<${history.barEnd} order by bar_end desc limit 1`;
-    const event=s.frequency==="hourly"||window.isFinal||(signal!=="hold"&&signal!==prior[0]?.signal);
+    const payload={version:directionalEnabled(s.id)?DIRECTIONAL_VERSION:"john-v1.0",symbol:"SPY",frequency:s.frequency,barEnd:history.barEnd,feed:history.feed,features,structural,recent:history.bars.slice(-40),policy:{mandate:s.mandate,risk_profile:s.risk_profile,max_exposure:exposureCap(s.id,s.frequency,Number(s.max_exposure)),model:s.model,effort:s.reasoning_effort},signal};
+    const prior=await sql()<{signal:string;version:string;bar_end:string}[]>`select signal,indicators->>'version' version,bar_end::text from technical_runs where agent_id=${s.id} and frequency=${s.frequency} and bar_end<${history.barEnd} order by bar_end desc limit 1`;
+    const newDirectionalSession=directionalEnabled(s.id)&&(!prior[0]||prior[0].version!==DIRECTIONAL_VERSION||(s.frequency!=="daily"&&nyDate(new Date(prior[0].bar_end))!==nyDate(new Date(history.barEnd))));
+    const event=newDirectionalSession||s.frequency==="hourly"||window.isFinal||(signal!=="hold"&&signal!==prior[0]?.signal);
     const [row]=await sql()<{id:string}[]>`insert into technical_runs(agent_id,frequency,bar_end,indicators,signal,ai_status) values(${s.id},${s.frequency},${history.barEnd},${sql().json(payload as never)},${signal},${s.ai_enabled&&event?"pending":"not_requested"}) on conflict(agent_id,frequency,bar_end) do nothing returning id`;
     if(row)created={id:row.id,signal,barEnd:history.barEnd,aiRequested:s.ai_enabled&&event,mode:"internal_paper"};
    }else skipped="Sin vela completa nueva en sesión";
@@ -148,7 +151,7 @@ async function bootstrapJohn(now:Date,s:TechnicalSettings){
  const f=indicators(bars),signal=technicalSignal(f,f);
  const approx=new Date(day.date+"T"+day.close+":00Z");
  const barEnd=new Date(approx.getTime()+(parseHHMM(day.close)-nyMinutes(approx))*60000).toISOString();
- const payload={version:"john-v1.0",symbol:"SPY",frequency:"daily",barEnd,feed:"Último cierre real almacenado · ajustado",features:f,structural:f,recent:bars.slice(-40),policy:{mandate:s.mandate,risk_profile:s.risk_profile,max_exposure:Number(s.max_exposure),model:s.model,effort:s.reasoning_effort},signal,bootstrap:true};
+ const payload={version:directionalEnabled(s.id)?DIRECTIONAL_VERSION:"john-v1.0",symbol:"SPY",frequency:"daily",barEnd,feed:"Último cierre real almacenado · ajustado",features:f,structural:f,recent:bars.slice(-40),policy:{mandate:s.mandate,risk_profile:s.risk_profile,max_exposure:exposureCap(s.id,s.frequency,Number(s.max_exposure)),model:s.model,effort:s.reasoning_effort},signal,bootstrap:true};
  const [row]=await sql()<{id:string}[]>`insert into public.technical_runs(agent_id,frequency,bar_end,indicators,signal,ai_status) values(${s.id},'daily',${barEnd},${sql().json(payload as never)},${signal},${s.ai_enabled?"pending":"not_requested"}) on conflict(agent_id,frequency,bar_end) do nothing returning id`;
  if(row&&s.ai_enabled)await review(row.id,s,payload,signal);
  return row?{id:row.id,signal,barEnd}:null;
