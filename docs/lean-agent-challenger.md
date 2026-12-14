@@ -28,3 +28,6 @@ The exact-content registry admits only matching dated public SEC fundamentals an
 
 ## Preview count-only preflight
 The existing SSO-protected preview-health probe optionally counts the exact frozen compact/control packets for four fixed archived runs. It returns only aggregate counts, common output ceiling and conservative reserve. It cannot submit generation, modify data or trade. The CLI and probe share request preparation; the probe is not available in production.
+
+## Replay serialization v2
+Both control and challenger now embed parsed archived JSON exactly once. Non-JSON tool outputs remain tagged raw strings. This removes artificial nested JSON escaping in the research harness, not a change to the production prompt or a claimed production saving. Recount exact token admission for both arms. The $1 combined cap and identical output limits are unchanged. Do not interpret reduced token counts of the test harness as new realized production savings.

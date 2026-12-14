@@ -3,8 +3,13 @@ import {analysisSchema,type Analysis} from "./schema";
 import {packToolEvidence} from "./columnar-evidence";
 export type FrozenTool={name:string;arguments:string;output:string;stage?:string};
 export type ReplayVariant="compact"|"concise"|"effort";
+/** Encode valid JSON once; keep malformed text verbatim and mark its type explicitly.
+ * Tool results remain data, not instructions. Nothing is dropped or rounded. */
+function structuredValue(raw:string):{encoding:"json"|"raw";value:unknown}{
+ try{return {encoding:"json",value:JSON.parse(raw)};}catch{return {encoding:"raw",value:raw};}
+}
 export function frozenPacket(snapshot:unknown,calls:readonly FrozenTool[],compact=false):string{
- return JSON.stringify({snapshot,archived_tool_results:calls.map(c=>({name:c.name,arguments:c.arguments,stage:c.stage??"decision",output:compact?packToolEvidence(c.name,c.output):c.output}))});
+ return JSON.stringify({snapshot,archived_tool_results:calls.map(c=>({name:c.name,arguments:structuredValue(c.arguments),stage:c.stage??"decision",output:structuredValue(compact?packToolEvidence(c.name,c.output):c.output)}))});
 }
 /** Reserve for both arms before submitting either. Use a common ceiling, not an optimistic cache hit. */
 export function pairOutputCap(counts:readonly number[],budget:number,preferred:number,p:Pricing):number{
