@@ -5,6 +5,7 @@ import {researchSql} from "@/lib/db/research";
 import {getCurrentExperiment,getConfig,aiCostForMonth} from "@/lib/data/repo";
 import {env} from "@/lib/env";
 import {neonInfrastructure} from "@/lib/infra/neon-usage";
+import {allowBudgetControl} from "@/lib/infra/neon-policy";
 import {PRODUCTION_PROJECT_ID,RESEARCH_PROJECT_ID} from "@/lib/db/research-policy";
 import {withBudgetAdmission} from "@/lib/agent/budget-reservation";
 import {costUsd,worstCaseCallCost} from "@/lib/agent/pricing";
@@ -26,7 +27,7 @@ const schema={type:"object",additionalProperties:false,required:["proposals"],pr
 export async function runBenjiModelPlan(familyId:string){
  if(process.env.BENJI_RESEARCH_MODEL_ENABLED!=="true"||!/^[a-f0-9]{64}$/.test(familyId))return {status:"blocked",reason:"Disabled or invalid family"};
  const infra=await Promise.all([neonInfrastructure(PRODUCTION_PROJECT_ID,true),neonInfrastructure(RESEARCH_PROJECT_ID,true)]);
- if(infra.some(x=>!x.allowHistorical))return {status:"blocked",reason:"Infrastructure quota not verified"};
+ if(!allowBudgetControl(infra[0].usage)||!infra[1].allowHistorical)return {status:"blocked",reason:"Operational budget ledger or research quota unsafe"};
  const db=await researchSql();
  const [ready]=await db<{ok:boolean}[]>`select (exists(select 1 from research.lab_families f join research.lab_data_manifests m on m.dataset_hash=f.dataset_hash and m.symbol=f.manifest->>'symbol' and m.source=f.manifest->>'source' join research.dataset_inventory i on i.dataset=m.inventory_dataset and i.status='verified' where f.id=${familyId}) or exists(select 1 from research.lab_families f join research.lab_direct_archives a on a.dataset_hash=f.dataset_hash and a.symbol=f.manifest->>'symbol' and a.source=f.manifest->>'source' and a.status='validated_exploratory' where f.id=${familyId})) and not exists(select 1 from research.lab_jobs where family_id=${familyId} and status in ('queued','running')) as ok`;
  if(!ready?.ok)return {status:"blocked",reason:"No completed research family or verified dataset"};
