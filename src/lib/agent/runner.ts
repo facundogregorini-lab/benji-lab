@@ -11,6 +11,7 @@ import { addUsage, affordableOutputTokens, costUsd, worstCaseCallCost, zeroUsage
 import {researchPlanKey,parseResearchPlan,RESEARCH_PLAN_JOURNAL_KEY,RESEARCH_SELECTION_KEY,type ResearchPlan,type StoredResearchPlan} from "./research-reuse";
 import {COLUMNAR_INSTRUCTION,researchSnapshotWire,selectResearchEvidence} from "./lean-production-wire";
 import {packToolEvidence} from "./columnar-evidence";
+import {responseDiagnostic,hasReportedUsage} from "./response-diagnostic";
 
 export interface RunnerParams {
   model: string;
@@ -92,6 +93,7 @@ export async function reconcileAbandonedResponse(id:string,deadline:number){
     response=await providerRequest("count",deadline,timeout=>openai().responses.cancel(id,{timeout}));
   }
   if(response.status==="queued"||response.status==="in_progress")throw Error("Previous response still active");
+  if(!hasReportedUsage(response.usage))throw Error(responseDiagnostic("reconciliation",response)??"reconciliation_usage_unverified");
   return {id:response.id,model:response.model,status:response.status,usage:usageOf(response)};
 }
 
@@ -173,6 +175,11 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
   for (let round = 0; round < 40; round++) {
     result.responseIds.push(resp.id);
     result.modelResolved = resp.model;
+    if(!hasReportedUsage(resp.usage)){
+      result.stopReason=responseDiagnostic("decision",resp)??"decision_usage_unverified";
+      await checkpoint();
+      return result;
+    }
     const u = usageOf(resp);
     const c = costUsd(u, p.pricing);
     result.usage = addUsage(result.usage, u);
@@ -197,7 +204,7 @@ export async function runAgent(p: RunnerParams): Promise<RunnerResult> {
           continue;
         }
       }
-      result.stopReason=`Respuesta ${resp.status ?? "desconocida"}: ${resp.incomplete_details?.reason ?? resp.error?.code ?? "sin código"}`;return result;
+      result.stopReason=responseDiagnostic("decision",resp)??"decision_provider_unexpected_status";return result;
     }
     const calls = resp.output.filter((o): o is OpenAI.Responses.ResponseFunctionToolCall => o.type === "function_call");
     if (!calls.length) break;
@@ -361,11 +368,16 @@ export async function runInvestmentAgent(p:RunnerParams):Promise<RunnerResult>{
   phase="research_request";
   const resp=await generate(p,journal,p.cacheKey+":research",base,researchDeadline,estimated);
   prefix.responseIds.push(resp.id);
-  prefix.usage=usageOf(resp);prefix.costUsd=costUsd(prefix.usage,cfg.pricing);
   prefix.modelResolved=resp.model;
+  if(!hasReportedUsage(resp.usage)){
+   await p.onCheckpoint?.(prefix);
+   return fail(responseDiagnostic("research",resp)??"research_usage_unverified");
+  }
+  prefix.usage=usageOf(resp);prefix.costUsd=costUsd(prefix.usage,cfg.pricing);
   await p.onUsage?.(resp.id,resp.model,prefix.usage,prefix.costUsd);
   await p.onCheckpoint?.(prefix);
-  if(resp.status!=="completed"||prefix.costUsd>researchCap)return fail("research_incomplete_or_over_budget");
+  if(prefix.costUsd>researchCap)return fail("research_actual_cost_exceeds_cap");
+  if(resp.status!=="completed")return fail(responseDiagnostic("research",resp)??"research_provider_unexpected_status");
   phase="research_plan";
   plan=JSON.parse(resp.output_text) as ResearchPlan;
   }
