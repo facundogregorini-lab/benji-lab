@@ -7,9 +7,14 @@ export async function assertLabTarget(sql:Sql){
  const [r]=await sql<{ok:boolean}[]>`select exists(select 1 from research.identity where singleton and project_id='proud-mode-49586991' and source_project_id='wild-dawn-17467669' and schema_version=1) and to_regclass('public.orders') is null and to_regclass('public.participants') is null as ok`;
  if(!r?.ok)throw Error("Unexpected research target");
 }
+export async function assertApprovedDataset(sql:Sql,d:Pick<Dataset,"sha256"|"symbol"|"source">){
+ const [r]=await sql<{ok:boolean}[]>`select exists(select 1 from research.lab_data_manifests m join research.dataset_inventory i on i.dataset=m.inventory_dataset where m.dataset_hash=${d.sha256} and m.symbol=${d.symbol} and m.source=${d.source} and i.status='verified') ok`;
+ if(!r?.ok)throw Error("Exact local data manifest has not been approved");
+}
 export async function enqueueFamily(sql:Sql,d:Dataset,p:Plan,proposals?:readonly Hypothesis[]){
  validatePlan(p,d);
  await assertLabTarget(sql);
+ await assertApprovedDataset(sql,d);
  return sql.begin(async tx=>{
   // Single research-only admission lock: prevent duplicate hypotheses across families.
   await tx`select pg_advisory_xact_lock(1728409123)`;
@@ -30,6 +35,7 @@ export async function enqueueFamily(sql:Sql,d:Dataset,p:Plan,proposals?:readonly
 type Job={id:string;family_id:string;spec:{plan:Plan;hypothesis:Hypothesis};attempts:number};
 export async function processNext(sql:Sql,d:Dataset,familyId?:string){
  await assertLabTarget(sql);
+ await assertApprovedDataset(sql,d);
  const token=randomUUID();
  await sql`update research.lab_jobs set status='failed',error='Lease exhausted',finished_at=now() where dataset_hash=${d.sha256} and (${familyId??null}::text is null or family_id=${familyId??null}) and status='running' and lease_until<now() and attempts>=3`;
  const [job]=await sql<Job[]>`with next as (select id from research.lab_jobs where dataset_hash=${d.sha256} and (${familyId??null}::text is null or family_id=${familyId??null}) and attempts<3 and (status='queued' or (status='running' and lease_until<now())) order by created_at,id for update skip locked limit 1) update research.lab_jobs j set status='running',lease_token=${token},lease_until=now()+interval '5 minutes',attempts=j.attempts+1 from next where j.id=next.id returning j.id,j.family_id,j.spec,j.attempts`;
@@ -74,6 +80,7 @@ export async function registerDurableShadow(sql:Sql,familyId:string,hypothesisId
 }
 export async function reviewDurableShadow(sql:Sql,id:string,d:Dataset){
  await assertLabTarget(sql);
+ await assertApprovedDataset(sql,d);
  const [r]=await sql<{spec:Frozen;registered_at:string;review:unknown}[]>`select spec,registered_at::text,review from research.lab_shadow where id=${id}`;
  if(!r)throw Error("Missing shadow");
  if(r.review)return {status:"already_reviewed" as const,review:r.review};
