@@ -12,11 +12,14 @@ export function buildCloudDataset(raw:CloudBar[],calendar:{date:string}[],start=
  if(expectedSessions.length<2400)throw Error("Incomplete decade coverage");
  return d;
 }
-export function evaluateCloudDataset(d:Dataset){
+export function cloudPlan(d:Dataset):Plan{
  validateDataset(d);
  const dates=d.expectedSessions;
  const window=(from:string,to:string)=>{const s=dates.filter(x=>x>=from&&x<=to);if(s.length<60)throw Error("Missing required historical window");return {start:s[0],end:s[s.length-1]};};
- const p:Plan={development:window("2018-01-01","2020-12-31"),validation:window("2021-01-01","2022-12-31"),observed:window("2023-01-01",SPY_RANGE.end),costBps:10,stressBps:25,maxCandidates:40};
+ return {development:window("2018-01-01","2020-12-31"),validation:window("2021-01-01","2022-12-31"),observed:window("2023-01-01",SPY_RANGE.end),costBps:10,stressBps:25,maxCandidates:40};
+}
+export function evaluateCloudDataset(d:Dataset){
+ const p=cloudPlan(d),dates=d.expectedSessions;
  const r=runResearch(d,p);
  const walk=runWalkForward(d,{evaluationStart:p.validation.start,end:p.observed.end,trainSessions:504,testSessions:63,costBps:10,stressBps:25,maxSleeves:2,maxWeight:.5});
  return {symbol:d.symbol,source:d.source,dataHash:d.sha256,calendarHash:digest(d.expectedSessions),sessions:dates.length,first:dates[0],last:dates.at(-1),attempted:r.results.length,completed:r.results.filter(x=>x.status==="completed").length,failed:r.results.filter(x=>x.status==="failed").length,eligible:r.candidates.length,benchmark:r.controls,walkForward:{portfolio:walk.portfolio,stress:walk.stress,market:walk.market,folds:walk.folds.length},aiCostUsd:0,classification:"exploratory" as const,promotionAllowed:false as const};

@@ -7,8 +7,8 @@ export async function assertLabTarget(sql:Sql){
  const [r]=await sql<{ok:boolean}[]>`select exists(select 1 from research.identity where singleton and project_id='proud-mode-49586991' and source_project_id='wild-dawn-17467669' and schema_version=1) and to_regclass('public.orders') is null and to_regclass('public.participants') is null as ok`;
  if(!r?.ok)throw Error("Unexpected research target");
 }
-export async function assertApprovedDataset(sql:Sql,d:Pick<Dataset,"sha256"|"symbol"|"source">){
- const [r]=await sql<{ok:boolean}[]>`select exists(select 1 from research.lab_data_manifests m join research.dataset_inventory i on i.dataset=m.inventory_dataset where m.dataset_hash=${d.sha256} and m.symbol=${d.symbol} and m.source=${d.source} and i.status='verified') ok`;
+export async function assertApprovedDataset(sql:Sql,d:Dataset){
+ const [r]=await sql<{ok:boolean}[]>`select exists(select 1 from research.lab_data_manifests m join research.dataset_inventory i on i.dataset=m.inventory_dataset where m.dataset_hash=${d.sha256} and m.symbol=${d.symbol} and m.source=${d.source} and i.status='verified' and m.calendar_hash=${digest(d.expectedSessions)}) or exists(select 1 from research.lab_direct_archives a where a.dataset_hash=${d.sha256} and a.symbol=${d.symbol} and a.source=${d.source} and a.calendar_hash=${digest(d.expectedSessions)} and a.status='validated_exploratory') ok`;
  if(!r?.ok)throw Error("Exact local data manifest has not been approved");
 }
 export async function enqueueFamily(sql:Sql,d:Dataset,p:Plan,proposals?:readonly Hypothesis[]){
