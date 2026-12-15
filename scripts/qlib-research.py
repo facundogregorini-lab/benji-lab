@@ -29,12 +29,12 @@ def run(provider, manifest, start, train_end, test_start, test_end):
         if not p.resolve().is_relative_to(provider) or hashlib.file_digest(p.open("rb"), "sha256").hexdigest() != expected[key]:
             raise ValueError("Provider checksum mismatch")
     membership = pd.DataFrame(m["membership"])
-    if list(membership.columns) != ["date", "symbol"] or membership.duplicated().any():
+    if set(membership.columns) != {"date", "symbol"} or membership.duplicated().any():
         raise ValueError("Point-in-time membership required")
     membership["date"] = pd.to_datetime(membership["date"])
     if not start < train_end < test_start < test_end:
         raise ValueError("Invalid chronology")
-    qlib.init(provider_uri=str(provider), region="us", expression_cache=None, dataset_cache=None)
+    qlib.init(provider_uri=str(provider), region="us", expression_cache=None, dataset_cache=None, kernels=1)
     fields = ["$close/Ref($close,5)-1", "$close/Ref($close,20)-1", "$close/Mean($close,50)-1", "Std($close/Ref($close,1)-1,20)", "Ref($close,-1)/Ref($open,-1)-1"]
     symbols = sorted(membership.symbol.unique().tolist())
     data = D.features(symbols, fields, start_time=start, end_time=test_end, freq="day")
