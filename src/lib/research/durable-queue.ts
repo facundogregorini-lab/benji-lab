@@ -1,6 +1,6 @@
 import type postgres from "postgres";
 import {randomUUID} from "node:crypto";
-import {digest,hypothesisId,validatePlan,planNext,runResearch,type Dataset,type Plan,type Hypothesis} from "./research-protocol";
+import {digest,hypothesisId,validatePlan,planNext,runResearch,type Dataset,type Plan,type Hypothesis,freezeCandidate,evaluateFrozen,type Frozen} from "./research-protocol";
 type Sql=ReturnType<typeof postgres>;
 // Explicitly verified research connection only. Never pass production credentials.
 export async function assertLabTarget(sql:Sql){
@@ -52,4 +52,31 @@ export async function summarizeFamily(sql:Sql,id:string){
  const summary={status:"exploratory" as const,familyId:id,evidence,promotionAllowed:false as const};
  await sql`insert into research.lab_findings(id,family_id,evidence) values(${digest(summary)},${id},${sql.json(summary as never)}) on conflict do nothing`;
  return summary;
+}
+
+export async function registerDurableShadow(sql:Sql,familyId:string,hypothesisIdValue:string,sessions:string[]){
+ const summary=await summarizeFamily(sql,familyId);
+ if(summary.status!=="exploratory")throw Error("Family incomplete");
+ const evidence=summary.evidence.find(x=>x.id===hypothesisIdValue);
+ if(!evidence||evidence.status!=="completed"||evidence.pAdjusted===null||evidence.pAdjusted>=.05||!evidence.riskOk||(evidence.excess??0)<=0||(evidence.stressExcess??0)<=0)throw Error("Not eligible for prospective evaluation");
+ const [job]=await sql<{spec:Job["spec"];symbol:string;registered:string}[]>`select j.spec,f.manifest->>'symbol' symbol,now()::text registered from research.lab_jobs j join research.lab_families f on f.id=j.family_id where j.family_id=${familyId} and j.hypothesis_id=${hypothesisIdValue}`;
+ if(!job)throw Error("Missing candidate");
+ const f=freezeCandidate(job.symbol,job.spec.hypothesis.strategy,job.spec.plan.stressBps,sessions,new Date(job.registered));
+ const rows=await sql`insert into research.lab_shadow(id,family_id,spec) select ${f.id},${familyId},${sql.json(f as never)} where now() at time zone 'UTC' < ${f.start}::date on conflict do nothing returning id`;
+ if(!rows.length)throw Error("Registration not accepted");
+ return {id:f.id,start:f.start,end:f.end,promotionAllowed:false as const};
+}
+export async function reviewDurableShadow(sql:Sql,id:string,d:Dataset){
+ await assertLabTarget(sql);
+ const [r]=await sql<{spec:Frozen;registered_at:string;review:unknown}[]>`select spec,registered_at::text,review from research.lab_shadow where id=${id}`;
+ if(!r)throw Error("Missing shadow");
+ if(r.review)return {status:"already_reviewed" as const,review:r.review};
+ const s=r.spec;
+ // JSONB does not preserve JS object order. Recreate the exact registration payload.
+ const strategy=s.strategy.kind==="buy_hold"?{kind:s.strategy.kind}:s.strategy.kind==="trend"||s.strategy.kind==="momentum"?{kind:s.strategy.kind,lookback:s.strategy.lookback}:{kind:s.strategy.kind,lookback:s.strategy.lookback,entryPct:s.strategy.entryPct};
+ const f:Frozen={protocol:s.protocol,symbol:s.symbol,strategy,costBps:s.costBps,start:s.start,end:s.end,registeredAt:s.registeredAt,expectedSessions:s.expectedSessions,id:s.id};
+ if(f.id!==id||new Date(r.registered_at).toISOString().slice(0,10)>=f.start||new Date().toISOString().slice(0,10)<=f.end)throw Error("Invalid registration or evaluation not yet ended");
+ const result=evaluateFrozen(d,f);
+ if(result.status==="review_only")await sql`update research.lab_shadow set review=${sql.json({result,dataHash:d.sha256} as never)},reviewed_at=now() where id=${id} and review is null`;
+ return result;
 }
