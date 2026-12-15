@@ -30,7 +30,7 @@ export async function runLabCycle(sql:Sql,d:Dataset,p:Plan,o:Options){
   rounds++;
   if(rounds>=o.maxRounds||jobs>=o.maxJobs||Date.now()+180000>=o.deadline)return {status:"bounded_complete",familyId,jobs,rounds,summaries,promotionAllowed:false};
   // Paid provider adapter is optional, separately gated and budgeted.
-  const proposals=o.modelPlanner?await o.modelPlanner(familyId):undefined;
+  const proposals:readonly Hypothesis[]|undefined=o.modelPlanner?await o.modelPlanner(familyId):undefined;
   familyId=(await enqueueFamily(sql,d,p,proposals?.length?proposals:undefined)).familyId;
  }
  return {status:familyId?"bounded_complete":"catalog_exhausted",familyId,jobs,rounds,summaries,promotionAllowed:false};
