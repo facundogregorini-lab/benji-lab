@@ -13,7 +13,7 @@ import {normalizePanel,PANEL_SYMBOLS,PANEL_RANGE,type SectorPanel} from "./secto
 import {digest} from "./research-protocol";
 const sha=(b:Buffer)=>createHash("sha256").update(b).digest("hex");
 type Archive={id:string;object_key:string;content_sha256:string;calendar_hash:string;bytes:number;sessions:number;observations:number};
-export async function cloudSectorPanel(){
+export async function loadCloudSectorPanel(){
  if(process.env.VERCEL_ENV!=="preview"||env().ALPACA_DATA_FEED_HISTORICAL!=="sip")throw Error("Preview SIP required");
  const infra=await neonInfrastructure(RESEARCH_PROJECT_ID,true);if(!infra.allowHistorical)throw Error("Research quota blocked");
  const db=await researchSql();await assertLabTarget(db);
@@ -32,5 +32,9 @@ export async function cloudSectorPanel(){
  const panel=JSON.parse(gunzipSync(read,{maxOutputLength:10000000}).toString("utf8")) as SectorPanel;
  const {id,...payload}=panel;
  if(id!==a.id||digest(payload)!==a.id||digest(panel.dates)!==a.calendar_hash||panel.dates.length!==a.sessions||panel.symbols.length*panel.dates.length!==a.observations)throw Error("Panel manifest mismatch");
+ return {panel,archive:a,reused};
+}
+export async function cloudSectorPanel(){
+ const {panel,archive:a,reused}=await loadCloudSectorPanel(),id=panel.id;
  return {status:"completed",id,contentSha256:a.content_sha256,symbols:panel.symbols,sessions:a.sessions,observations:a.observations,bytes:a.bytes,first:panel.dates[0],last:panel.dates.at(-1),reused,classification:panel.classification,promotionAllowed:false,aiCostUsd:0};
 }
