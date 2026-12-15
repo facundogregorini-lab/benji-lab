@@ -1,4 +1,4 @@
-import {NextResponse,type NextRequest,type NextFetchEvent} from "next/server";
+import {NextResponse,type NextRequest} from "next/server";
 import {createNeonAuth} from "@neon/auth/next/server";
 import {googleAuth,googleEnabled} from "@/lib/auth/google";
 import {adminEmails} from "@/lib/env";
@@ -17,11 +17,11 @@ const googleProxy=googleAuth(async request=>{
  if(email&&adminEmails().includes(email))return NextResponse.next();
  return legacyProxy(request);
 });
-export async function proxy(request:NextRequest,event:NextFetchEvent){
+export async function proxy(request:NextRequest){
  const path=request.nextUrl.pathname;
  if(process.env.VERCEL_ENV==="preview"&&path==="/api/research/preview-health")return NextResponse.next();
  if(path.startsWith("/api/auth/"))return NextResponse.next();
- if(googleEnabled()&&request.nextUrl.origin===ADMIN_AUTH_ORIGIN)return googleProxy(request,event);
+ if(googleEnabled()&&request.nextUrl.origin===ADMIN_AUTH_ORIGIN)return googleProxy(request,{params:Promise.resolve({})});
  return legacyProxy(request);
 }
 export const config={matcher:["/((?!api/cron|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|ico)$).*)"]};
