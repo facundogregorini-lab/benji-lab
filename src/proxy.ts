@@ -21,7 +21,10 @@ export async function proxy(request:NextRequest){
  const path=request.nextUrl.pathname;
  if(process.env.VERCEL_ENV==="preview"&&path==="/api/research/preview-health")return NextResponse.next();
  if(path.startsWith("/api/auth/"))return NextResponse.next();
- if(googleEnabled()&&request.nextUrl.origin===ADMIN_AUTH_ORIGIN)return googleProxy(request,{params:Promise.resolve({})});
+ if(googleEnabled()&&request.nextUrl.origin===ADMIN_AUTH_ORIGIN){
+  try{return await googleProxy(request,{params:Promise.resolve({})});}
+  catch{console.error("Google session proxy unavailable; retaining existing authenticated fallback");return legacyProxy(request);}
+ }
  return legacyProxy(request);
 }
 export const config={matcher:["/((?!api/cron|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|ico)$).*)"]};
