@@ -1,15 +1,18 @@
 import "server-only";
 import {sql} from "@/lib/db";
+import {researchSql} from "@/lib/db/research";
+import {legacyResearchAdmission} from "@/lib/infra/neon-usage";
 import {randomUUID} from "node:crypto";
 import {johnVariantStudy} from "./john-variants";
 import type {Bar} from "../technical/indicators";
 export async function runJohnVariantStudy(){
+ const admission=await legacyResearchAdmission();if(!admission.allowed)return {status:"skipped",reason:admission.reason};
  const [s]=await sql()<{ready:boolean}[]>`select coalesce((select enabled from training_settings where id),false) and not exists(select 1 from data_cache where key like 'lock:%' and expires_at>now()) and not exists(select 1 from job_runs where status='running' and started_at>now()-interval '20 minutes') as ready`;
  if(!s?.ready)return {status:"skipped",reason:"Operational priority or paused"};
  const token=randomUUID(),lock=await sql()`insert into data_cache(key,value,source,expires_at) values('lock:training-lab',${sql().json({token})},'training-lock',now()+interval '10 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
  if(!lock.length)return {status:"skipped",reason:"Training running"};
  try{
-  const [r]=await sql()<{payload:Bar[]}[]>`select payload from training_history_chunks where dataset='spy_daily_10y_v1'`;
+  const [r]=await (await researchSql())<{payload:Bar[]}[]>`select payload from research.training_history_chunks where dataset='spy_daily_10y_v1'`;
   if(!r||r.payload.length<2700)throw Error("Missing complete decade cache");
   const result=johnVariantStudy(r.payload);
   const original=result.variants[0].full;

@@ -172,7 +172,9 @@ export async function aiCostForMonth(month: string,participantId?:string): Promi
     ${participantId?sql()``:sql()`
     +coalesce((select sum(cost_usd) from technical_runs where to_char(created_at at time zone 'America/New_York','YYYY-MM')=${month}),0)
     +coalesce((select sum(cost_usd) from benchy_audits where to_char(audit_date,'YYYY-MM')=${month}),0)
-    +coalesce((select sum(cost_usd) from ed_runs where to_char(session_date,'YYYY-MM')=${month}),0)`}
+    +coalesce((select sum(cost_usd) from ed_runs where to_char(session_date,'YYYY-MM')=${month}),0)
+    +coalesce((select sum(ai_cost_usd) from training_runs where to_char(started_at at time zone 'America/New_York','YYYY-MM')=${month}),0)
+    +coalesce((select sum(greatest(coalesce(actual_cost_usd,0),reserved_usd)) from training_ai_reviews where to_char(started_at at time zone 'America/New_York','YYYY-MM')=${month}),0)`}
   )::float8 c`;
   return Number(row?.c??0);
 }

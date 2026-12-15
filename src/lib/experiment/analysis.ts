@@ -437,7 +437,7 @@ async function analyze(
       cached_tokens=(select coalesce(sum(cached_tokens),0) from ai_usage where run_id=${runId}),
       cache_write_tokens=(select coalesce(sum(cache_write_tokens),0) from ai_usage where run_id=${runId}),
       reasoning_tokens=(select coalesce(sum(reasoning_tokens),0) from ai_usage where run_id=${runId}),
-      response_ids=coalesce((select array_agg(response_id order by id) from ai_usage where run_id=${runId}),ARRAY[]::text[])
+      response_ids=ARRAY(select distinct x from unnest(coalesce(agent_runs.response_ids,ARRAY[]::text[]) || coalesce((select array_agg(response_id order by id) from ai_usage where run_id=${runId}),ARRAY[]::text[])) as x)
       where id=${runId}`;
   };
 

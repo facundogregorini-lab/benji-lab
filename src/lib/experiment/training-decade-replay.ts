@@ -1,6 +1,8 @@
 import "server-only";
 import {randomUUID} from "node:crypto";
 import {sql} from "@/lib/db";
+import {researchSql} from "@/lib/db/research";
+import {legacyResearchAdmission} from "@/lib/infra/neon-usage";
 import {priceFeatures,scoreUniverse} from "@/lib/intelligence/screen";
 import {factorBacktest,type FactorBar,type FactorCandidate,type FactorFrame,type MergerSettlement} from "./factor-backtest";
 import {historicalMembersLong} from "./training-history";
@@ -16,7 +18,7 @@ async function ready(){
  const [s]=await sql()<{ready:boolean}[]>`select coalesce((select enabled from training_settings where id),false) and not exists(select 1 from data_cache where key like 'lock:%' and key<>'lock:training-lab' and expires_at>now()) and not exists(select 1 from job_runs where status='running' and started_at>now()-interval '20 minutes') as ready`;return !!s?.ready;
 }
 async function completeDataset(dataset:string,expected?:number,allowUnavailable=false){
- const [r]=await sql()<{n:number;done:number}[]>`select count(*)::int n,count(*) filter(where status='completed' or (${allowUnavailable} and status='unavailable'))::int done from training_history_tasks where dataset=${dataset}`;
+ const [r]=await (await researchSql())<{n:number;done:number}[]>`select count(*)::int n,count(*) filter(where status='completed' or (${allowUnavailable} and status='unavailable'))::int done from research.training_history_tasks where dataset=${dataset}`;
  return r.n>0&&r.n===r.done&&(expected===undefined||r.n===expected);
 }
 async function claim(kind:string,protocol:string){
@@ -37,6 +39,7 @@ function issuerAt(evidence:Identity[],date:string,symbol:string){
  return null;
 }
 export async function runDecadeReplay(){
+ const admission=await legacyResearchAdmission();if(!admission.allowed)return {status:"skipped",reason:admission.reason};
  if(!await ready())return {status:"skipped",reason:"Operational priority or paused"};
  if(!await completeDataset(PRICE,352))return {status:"skipped",reason:"Historical prices not yet fully fetched"};
  const [done]=await sql()<{n:number}[]>`select count(*)::int n from training_runs where status='completed' and protocol in ('ed-price-rank-walkforward-10y-v1','buffy-pit-factor-proxy-10y-v1','cliff-pit-factor-proxy-10y-v1') and data_cutoff=${END}`;
@@ -45,7 +48,7 @@ export async function runDecadeReplay(){
  if(!lock.length)return {status:"skipped",reason:"Training running"};
  const result:Record<string,unknown>={};
  try{
-  const [spyChunk]=await sql()<{payload:Bar[]}[]>`select payload from training_history_chunks where dataset='spy_daily_10y_v1'`;
+  const [spyChunk]=await (await researchSql())<{payload:Bar[]}[]>`select payload from research.training_history_chunks where dataset='spy_daily_10y_v1'`;
   if(!spyChunk)throw Error("Missing SPY calendar");
   const spy=spyChunk.payload.filter(b=>b.t.slice(0,10)<=END).map(b=>({symbol:"SPY",date:b.t.slice(0,10),open:b.o,close:b.c,volume:b.v}));
   const dates=spy.map(b=>b.date).filter(d=>d>=START);
@@ -56,7 +59,7 @@ export async function runDecadeReplay(){
   // Fetch bounded year chunks; store raw close only for actual rebalance signals.
   for(let year=2016;year<=2026;year++){
    if(!await ready())return {status:"partial",reason:"Operational priority"};
-   const chunks=await sql()<{payload:{adjusted:FactorBar[];raw:FactorBar[]}}[]>`select payload from training_history_chunks where dataset=${PRICE} and chunk_key like ${year+":%"} order by chunk_key`;
+   const chunks=await (await researchSql())<{payload:{adjusted:FactorBar[];raw:FactorBar[]}}[]>`select payload from research.training_history_chunks where dataset=${PRICE} and chunk_key like ${year+":%"} order by chunk_key`;
    if(chunks.length!==32)throw Error("Incomplete year "+year);
    for(const c of chunks){for(const b of c.payload.adjusted)priceBars.push(b);for(const b of c.payload.raw){if(monthSignals.has(b.date))raw.set(b.symbol+"|"+b.date,b.close);if((b.symbol==="CELG"&&b.date==="2019-11-20")||(b.symbol==="BMY"&&b.date==="2019-11-21")||(b.symbol==="CTRA"&&b.date==="2026-05-06")||(b.symbol==="DVN"&&b.date==="2026-05-07"))corporateRaw.set(b.symbol+"|"+b.date,b);}}
   }
@@ -68,20 +71,20 @@ export async function runDecadeReplay(){
   }catch(e){await fail(ed,e);result.ed={status:"failed",error:String(e)};}}else result.ed={status:"unchanged"};
   if(!await ready())return {status:"partial",result};
   if(!await completeDataset(IDENTITY,43)||!await completeDataset(SEC,undefined,true)||!await completeDataset(FIRST,undefined,true)){return {status:"partial",result,reason:"SEC identity/fundamental acquisition incomplete"};}
-  const ids=await sql()<{payload:Identity[]}[]>`select payload from training_history_chunks where dataset=${IDENTITY}`;
+  const ids=await (await researchSql())<{payload:Identity[]}[]>`select payload from research.training_history_chunks where dataset=${IDENTITY}`;
   const bySymbol=new Map<string,Identity[]>();for(const {payload} of ids)for(const e of payload){const a=bySymbol.get(e.symbol)??[];a.push(e);bySymbol.set(e.symbol,a);}
   const filings=new Map<string,Filing>();
-  const ciks=await sql()<{chunk_key:string}[]>`select chunk_key from training_history_chunks where dataset=${SEC} order by chunk_key`;
+  const ciks=await (await researchSql())<{chunk_key:string}[]>`select chunk_key from research.training_history_chunks where dataset=${SEC} order by chunk_key`;
   for(let i=0;i<ciks.length;i+=25){
    if(!await ready())return {status:"partial",result};
    const keys=ciks.slice(i,i+25).map(c=>c.chunk_key);
-   const chunks=await sql()<{payload:{cik:string;frames:Filing[]}}[]>`select payload from training_history_chunks where dataset=${SEC} and chunk_key=any(${keys}::text[])`;
+   const chunks=await (await researchSql())<{payload:{cik:string;frames:Filing[]}}[]>`select payload from research.training_history_chunks where dataset=${SEC} and chunk_key=any(${keys}::text[])`;
    for(const {payload} of chunks)for(const f of payload.frames)filings.set(payload.cik+"|"+f.signalDate,f);
-   const initial=await sql()<{payload:{cik:string;frame:Filing}}[]>`select payload from training_history_chunks where dataset=${FIRST} and chunk_key=any(${keys}::text[])`;
+   const initial=await (await researchSql())<{payload:{cik:string;frame:Filing}}[]>`select payload from research.training_history_chunks where dataset=${FIRST} and chunk_key=any(${keys}::text[])`;
    for(const {payload} of initial)filings.set(payload.cik+"|"+payload.frame.signalDate,payload.frame);
   }
   const repairedGrowth=new Map<string,number>();
-  const supplements=await sql()<{payload:{cik:string;recovered:{signalDate:string;growth:number;current:{filed:string;end:string};prior:{filed:string;end:string}}[]}}[]>`select payload from training_history_chunks where dataset in ('sp500_sec_revenue_repair_v1','sp500_sec_revenue_repair_v2') order by dataset asc`;
+  const supplements=await (await researchSql())<{payload:{cik:string;recovered:{signalDate:string;growth:number;current:{filed:string;end:string};prior:{filed:string;end:string}}[]}}[]>`select payload from research.training_history_chunks where dataset in ('sp500_sec_revenue_repair_v1','sp500_sec_revenue_repair_v2') order by dataset asc`;
   for(const {payload} of supplements)for(const f of payload.recovered)if(Number.isFinite(f.growth)&&f.current.filed<f.signalDate&&f.prior.filed<f.signalDate&&f.current.end<f.signalDate&&f.prior.end<f.signalDate){const k=payload.cik+"|"+f.signalDate;if(!repairedGrowth.has(k))repairedGrowth.set(k,f.growth);}
   const histories=new Map<string,FactorBar[]>();for(const b of priceBars){const a=histories.get(b.symbol)??[];a.push(b);histories.set(b.symbol,a);}for(const a of histories.values())a.sort((x,y)=>x.date.localeCompare(y.date));
   const frames:FactorFrame[]=[];

@@ -18,6 +18,7 @@ const schema = z.object({
   NEXT_PUBLIC_SUPABASE_URL: z.string().optional(),
   NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().optional(),
   ADMIN_EMAILS: z.string().default(""),
+  BENJI_GOOGLE_SIGNIN_ENABLED: z.enum(["true","false"]).default("false"),
   NEON_AUTH_BASE_URL: z.string().optional(),
   NEON_AUTH_COOKIE_SECRET: z.string().optional(),
 

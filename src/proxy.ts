@@ -10,7 +10,7 @@ export async function proxy(request: NextRequest) {
   const secret = process.env.NEON_AUTH_COOKIE_SECRET;
   if (!baseUrl || !secret || secret.length < 32) return NextResponse.next();
   const auth = createNeonAuth({ baseUrl, cookies: { secret } });
-  return auth.middleware({ loginUrl: "/login", publicRoutes: ["/", "/login", "/auth/callback"] })(request);
+  return auth.middleware({ loginUrl: "/login", publicRoutes: ["/", "/login", "/request-access", "/auth/callback", "/api/auth/sign-in/social", "/api/auth/callback/google", "/api/auth/get-session"] })(request);
 }
 
 export const config = {

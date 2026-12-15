@@ -22,3 +22,10 @@ export function parseProjectUsage(body:unknown,projectId:string,now=Date.now()):
  if(!Number.isFinite(start)||!Number.isFinite(end)||start>now||end<=now||end<=start)return null;
  return {transferBytes:v.data_transfer_bytes,computeSeconds:v.compute_time_seconds,periodEnd:v.consumption_period_end,observedAt:new Date(now).toISOString()};
 }
+
+/** Control-plane classification only. Small ledger transactions are distinct from historical work,
+ * but are not allowed in emergency, unknown, or exhausted quota states. No quota bypass. */
+export function allowBudgetControl(s:NeonUsage|null,now=Date.now()){
+ const result=classifyNeonUsage(s,now);
+ return result.ratio!==null&&result.ratio<.95;
+}
