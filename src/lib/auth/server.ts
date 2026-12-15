@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { createNeonAuth } from "@neon/auth/next/server";
 import { adminEmails, env, flags } from "@/lib/env";
 import { sql } from "@/lib/db";
+import { googleSessionEmail,authorizedGoogleAdmin } from "./google";
 
 export function neonAuth() {
   if (!flags.hasNeonAuth()) throw new Error("Neon Auth no configurado");
@@ -15,6 +16,13 @@ export interface Viewer { email: string; devBypass: boolean }
 /** Application authorization is server-side and fail-closed. The DB is never queried by the browser. */
 export async function requireAdmin(): Promise<Viewer> {
   await connection();
+  const googleEmail=await googleSessionEmail();
+  if(googleEmail){
+    const permitted=await authorizedGoogleAdmin(googleEmail).catch(()=>null);
+    if(permitted===null)redirect("/login?error=unavailable");
+    if(!permitted)redirect("/login?error=forbidden");
+    return {email:googleEmail,devBypass:false};
+  }
   if (!flags.hasNeonAuth()) {
     if (flags.mocksAllowed()) return { email: "dev@localhost", devBypass: true };
     redirect("/login?access=1&error=config");
