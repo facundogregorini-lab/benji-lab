@@ -1,6 +1,7 @@
 import "server-only";
 import {unstable_cache} from "next/cache";
 import {env} from "@/lib/env";
+import {RESEARCH_PROJECT_ID} from "@/lib/db/research-policy";
 import {classifyNeonUsage,parseProjectUsage,type NeonUsage} from "./neon-policy";
 async function fetchUsage(projectId:string):Promise<NeonUsage|null>{
  const key=env().NEON_USAGE_API_KEY;
@@ -22,4 +23,12 @@ export async function historicalAdmission(){
  if(!production.allowHistorical)return {allowed:false,reason:"Neon: historical work paused ("+production.level+")"};
  if(env().BENJI_HISTORICAL_ON_PRODUCTION!=="true")return {allowed:false,reason:"Historical workload isolated from production"};
  return {allowed:true,reason:"Verified headroom"};
+}
+
+/** Legacy decade jobs remain opt-in and may only access Research. Never enable the old production flag. */
+export async function legacyResearchAdmission(){
+ if(process.env.BENJI_LEGACY_RESEARCH_ENABLED!=="true")return {allowed:false,reason:"Legacy bulk research disabled; use bounded isolated experiments"};
+ const [production,research]=await Promise.all([neonInfrastructure(env().NEON_PRODUCTION_PROJECT_ID,true),neonInfrastructure(RESEARCH_PROJECT_ID,true)]);
+ if(!production.allowHistorical||!research.allowHistorical)return {allowed:false,reason:"Neon headroom unverified or insufficient"};
+ return {allowed:true,reason:"Verified research headroom"};
 }
