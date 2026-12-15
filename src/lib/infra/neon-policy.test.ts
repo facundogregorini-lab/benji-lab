@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {classifyNeonUsage,NEON_LIMITS} from "./neon-policy";
+import {classifyNeonUsage,NEON_LIMITS,allowBudgetControl} from "./neon-policy";
 const now=Date.parse("2026-12-14T14:00:00Z");
 const s={transferBytes:0,computeSeconds:0,periodEnd:"2027-01-01T00:00:00Z",observedAt:"2026-12-14T13:55:00Z"};
 describe("Neon budget admission",()=>{
@@ -20,3 +20,5 @@ describe("Neon budget admission",()=>{
   expect(classifyNeonUsage({...s,transferBytes:5358157888},now).level).toBe("emergency");
  });
 });
+
+it("distinguishes bounded ledger control from historical work without bypassing emergency",()=>{const usage={...s,transferBytes:4_000_000_000};expect(classifyNeonUsage(usage,now).allowHistorical).toBe(false);expect(allowBudgetControl(usage,now)).toBe(true);expect(allowBudgetControl({...s,transferBytes:5_479_477_241},now)).toBe(false);expect(allowBudgetControl(null,now)).toBe(false);});

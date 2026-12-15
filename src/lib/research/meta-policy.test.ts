@@ -1,0 +1,3 @@
+import {describe,it,expect} from "vitest";import {decideResearchNext} from "./meta-policy";
+const e={trials:36,eligible:0,bestStressExcess:-1,pending:0,budgetVerified:false,fundamentalsVerified:false,modelEnabled:false};
+describe("meta research policy",()=>{it("prioritizes new evidence and stops instead of paying blindly",()=>{expect(decideResearchNext(e).action).toBe("verify_fundamentals");expect(decideResearchNext({...e,fundamentalsVerified:true}).action).toBe("stop");expect(decideResearchNext({...e,eligible:1}).action).toBe("prepare_prospective_review");expect(decideResearchNext({...e,pending:1}).action).toBe("finish_pending");});});

@@ -7,6 +7,7 @@ import {RunTrainingNow} from "./run-now";
 import {TrainingComparisons} from "./comparisons";
 import {BenchySettingsCard} from "./benchy-settings";
 import {ResearchPanel} from "./research-panel";
+import {CloudResearchPanel} from "./cloud-research-panel";
 import {ReferencePanel} from "./reference-panel";
 import {CombinedPanel} from "./combined-panel";
 import {loadTrainingComparisons} from "@/lib/dashboard/training-comparisons";
@@ -28,6 +29,7 @@ export default async function TrainingPage(){
  const learnings=await sql()<{id:string;finding:string;status:string;kind:string;data_cutoff:string}[]>`select l.id,l.finding,l.status,r.kind,r.data_cutoff::text from training_learnings l join training_runs r on r.id=l.run_id order by l.created_at desc limit 30`;
  return <div className="space-y-4"><PageHeader title="Training Lab" description="Investigación histórica, replay y validación prospectiva · sin órdenes ni cambios productivos."/>
  <Card><CardBody><div className="flex items-center justify-between gap-3"><div><Badge tone={s.enabled?"pos":"neutral"}>{s.enabled?"Activo · histórico":"Pausado"}</Badge><p className="mt-2 text-xs text-muted">Laboratorio cuantitativo · históricos masivos pausados en producción para proteger la cuota Neon Free. Los datos existentes se conservan.</p></div><form action={setTrainingEnabled}><input type="hidden" name="enabled" value={String(!s.enabled)}/><button className="rounded-lg border border-border px-3 py-2 text-sm">{s.enabled?"Pausar":"Reanudar"}</button></form></div><RunTrainingNow enabled={s.enabled}/><div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4"><Stat label="Experimentos recientes" value={String(runs.length)}/><Stat label="Costo IA registrado" value={fmtUsd(cost.total)}/><Stat label="Reserva inicial IA" value={fmtUsd(s.initial_ai_budget_usd)}/><Stat label="Tope mensual propuesto" value={fmtUsd(s.monthly_ai_budget_usd)}/></div><p className="mt-3 text-xs text-muted">Backtests cuantitativos sin consultas de IA; auditoría Benji con presupuesto independiente por set. Los costos de infraestructura se contabilizan fuera de este registro.</p></CardBody></Card>
+ <CloudResearchPanel/>
  <ResearchPanel/>
  <ReferencePanel/>
  <CombinedPanel/>

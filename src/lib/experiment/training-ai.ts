@@ -4,6 +4,9 @@ import {createHash} from "node:crypto";
 import {z} from "zod";
 import {sql} from "@/lib/db";
 import {env} from "@/lib/env";
+import {withBudgetAdmission} from "@/lib/agent/budget-reservation";
+import {getCurrentExperiment,getConfig,aiCostForMonth} from "@/lib/data/repo";
+import {monthOf,nyDate} from "@/lib/calendar/time";
 import {pricingFor as pricing} from "./analysis";
 import {costUsd,worstCaseCallCost} from "@/lib/agent/pricing";
 const protocol="training-review-cycle-1-v1";
@@ -28,16 +31,19 @@ export async function runTrainingAiReview(){
   const [previous]=await sql()<{status:string;review:unknown}[]>`select status,review from training_ai_reviews where (model=${model} or (${model} = 'gpt-6.3-astra' and model='gpt-6.2-astra')) and protocol=${protocol} order by started_at desc limit 1`;
   if(previous){results[model]={status:previous.status,existing:true};if(model==="gpt-6.2-sol"&&previous.status==="completed")solReview=previous.review;continue;}
   const p=pricing(model);
-  const id=await sql().begin(async tx=>{
+  const id=await withBudgetAdmission(async()=>sql().begin(async tx=>{
    await tx`select pg_advisory_xact_lock(62511016)`;
    const [s]=await tx<{enabled:boolean;initial:number;monthly:number;set_cap:number}[]>`select enabled,initial_ai_budget_usd::float8 as initial,monthly_ai_budget_usd::float8 as monthly,benchy_set_budget_usd::float8 as set_cap from training_settings where id`;
    if(!s?.enabled)return null;
+   const exp=await getCurrentExperiment();if(!exp)return null;
+   const {config}=await getConfig(exp.id);
+   if(cap>config.budget.max_run_cost_usd||cap>config.budget.monthly_limit_usd-await aiCostForMonth(monthOf(nyDate())))return null;
    const [budget]=await tx<{cycle:number;month:number;total:number}[]>`select coalesce(sum(reserved_usd) filter(where protocol=${protocol}),0)::float8 as cycle,coalesce(sum(case when actual_cost_usd is null then reserved_usd else greatest(actual_cost_usd,reserved_usd) end) filter(where started_at>=date_trunc('month',now())),0)::float8 as month,coalesce(sum(case when actual_cost_usd is null then reserved_usd else greatest(actual_cost_usd,reserved_usd) end),0)::float8 as total from training_ai_reviews`;
    const [other]=await tx<{month:number;total:number}[]>`select coalesce(sum(ai_cost_usd) filter(where started_at>=date_trunc('month',now())),0)::float8 as month,coalesce(sum(ai_cost_usd),0)::float8 as total from training_runs`;
    if(budget.cycle+cap>Math.min(1,s.set_cap)+.000001||budget.month+other.month+cap>s.monthly||budget.total+other.total+cap>s.initial)return null;
    const [r]=await tx<{id:string}[]>`insert into training_ai_reviews(model,protocol,evidence_hash,evidence,status,reserved_usd) select ${model},${protocol},${evidenceHash},${sql().json(evidence as never)},'running',${cap} where not exists(select 1 from training_ai_reviews where (model=${model} or (${model} = 'gpt-6.3-astra' and model='gpt-6.2-astra')) and protocol=${protocol}) on conflict do nothing returning id`;
    return r?.id??null;
-  });
+  }));
   if(!id){results[model]={status:"skipped",reason:"Budget or prior review"};continue;}
   let submitted=false,actual:number|null=null,responseId:string|null=null;
   try{

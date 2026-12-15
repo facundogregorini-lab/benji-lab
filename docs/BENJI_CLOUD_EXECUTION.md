@@ -1,0 +1,7 @@
+# Benji cloud execution
+
+The private research archive and durable queue have a dedicated bounded preview ingestion for SPY. This does not mark the old production migration inventory as verified. The direct-source admission is exploratory: historical adjusted bars and a separate calendar endpoint from the same provider. It is not independent point-in-time constituent or filing verification. The exact content, calendar and dataset hashes must match. Data stays in the private research storage bucket; only aggregate experiment outcomes and provenance are returned.
+
+Qlib 0.9.7 is exercised by the separate GitHub-hosted Linux fixture workflow, with no secrets, no actual market prices and no broker access. This checks the binary provider and chronological model diagnostic, not returns. No cron is added. Real-data Qlib requires a protected cloud runner with scoped read-only storage credentials, approved full cross-sectional data and point-in-time membership. Do not expose the private archive via a public workflow, Git source or an artifact. The GitHub connector cannot configure protected secrets or dispatch private data jobs. No credential extraction.
+
+Model provider and shared ledger remain fail-closed while production quota is outside policy; do not bypass reservations. No live trading, no promotion or production changes. An empirical failure to find a qualifying candidate is a legitimate result, not a reason to relax validation.
