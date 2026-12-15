@@ -1,0 +1,3 @@
+import {describe,it,expect} from "vitest";
+import {allowedGoogleAuthRoute} from "./google-policy";
+describe("restricted Google OAuth routes",()=>{it("allows only Google OAuth and session lookup",()=>{expect(allowedGoogleAuthRoute("POST","/api/auth/sign-in/social")).toBe(true);expect(allowedGoogleAuthRoute("GET","/api/auth/callback/google")).toBe(true);expect(allowedGoogleAuthRoute("GET","/api/auth/get-session")).toBe(true);for(const path of ["/api/auth/sign-up/email","/api/auth/email-otp/send-verification-otp","/api/auth/admin/create-user","/api/auth/callback/github"])expect(allowedGoogleAuthRoute("POST",path)||allowedGoogleAuthRoute("GET",path)).toBe(false);});});

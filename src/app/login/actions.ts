@@ -35,8 +35,8 @@ export async function verifyOtp(fd:FormData){
 }
 export async function requestBetaAccess(fd:FormData){
  const email=normalize(fd.get("email"));
- if(String(fd.get("website")??""))redirect("/login?request=received");
- if(!validEmail(email)||!flags.hasDatabase())redirect("/login?error=request");
+ if(String(fd.get("website")??""))redirect("/request-access?request=received");
+ if(!validEmail(email)||!flags.hasDatabase())redirect("/request-access?error=request");
  let ok=false;
  try{
   if(await betaThrottle("request-ip",await betaIp(),5,3600)&&await betaThrottle("request-global","global",100,86400)){
@@ -44,7 +44,7 @@ export async function requestBetaAccess(fd:FormData){
    ok=true;
   }
  }catch{/* fail closed */}
- redirect(ok?"/login?request=received":"/login?error=request");
+ redirect(ok?"/request-access?request=received":"/request-access?error=request");
 }
 export async function signOut(){
  if(flags.hasNeonAuth())await neonAuth().signOut();
