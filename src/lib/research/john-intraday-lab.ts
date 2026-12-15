@@ -15,13 +15,21 @@ async function loadDataset(){
  const sessions=[...split.development,...split.validation],end=sessions.at(-1)!.date;
  const data:Record<string,Bar[]>={};
  for(const symbol of SYMBOLS){
-  let token:string|undefined;const all:Bar[]=[];
-  for(let page=0;page<4;page++){
-   const res=await alpacaData<{bars:Bar[]|null;next_page_token:string|null}>(`/v2/stocks/${symbol}/bars`,{timeframe:"15Min",start:START+"T00:00:00Z",end:end+"T23:59:59Z",feed:"sip",adjustment:"raw",limit:10000,sort:"asc",page_token:token});
-   all.push(...(res.bars??[]));token=res.next_page_token??undefined;if(!token)break;
+  const all=new Map<string,Bar>(),step=14*86400000,from=Date.parse(START+"T00:00:00Z"),until=Date.parse(end+"T23:59:59Z")+1000;
+  for(let start=from;start<until;start+=step){
+   const finish=Math.min(start+step,until)-1;let token:string|undefined;
+   for(let page=0;page<10;page++){
+    const res=await alpacaData<{bars:Bar[]|null;next_page_token:string|null}>(`/v2/stocks/${symbol}/bars`,{timeframe:"15Min",start:new Date(start).toISOString(),end:new Date(finish).toISOString(),feed:"sip",adjustment:"raw",limit:10000,sort:"asc",page_token:token});
+    for(const b of res.bars??[]){
+     const row={t:new Date(b.t).toISOString(),o:b.o,h:b.h,l:b.l,c:b.c,v:b.v},old=all.get(row.t);
+     if(old&&digest(old)!==digest(row))throw Error("Conflicting duplicate Alpaca bar");
+     all.set(row.t,row);
+    }
+    token=res.next_page_token??undefined;if(!token)break;
+   }
+   if(token||all.size>25000)throw Error("Alpaca pagination incomplete "+symbol);
   }
-  if(token||all.length>12000)throw Error("Alpaca pagination incomplete");
-  data[symbol]=all.map(b=>({t:b.t,o:b.o,h:b.h,l:b.l,c:b.c,v:b.v}));
+  data[symbol]=[...all.values()];
  }
  const d=normalize(data,sessions),payload=JSON.stringify(d);
  if(Buffer.byteLength(payload)>5_000_000)throw Error("Dataset exceeds storage bound");
@@ -49,11 +57,17 @@ export async function runJohnIteration(trigger:"manual"|"auto"|"baseline-preview
  const db=await researchSql();
  const claim=await db.begin(async tx=>{
   const [lock]=await tx<{ok:boolean}[]>`select pg_try_advisory_xact_lock(62511019) ok`;if(!lock?.ok)return null;
-  const [settings]=await tx<{automatic:boolean;due:boolean}[]>`select automatic,(last_attempt is null or last_attempt<=now()-make_interval(hours=>interval_hours)) due from research.john_intraday_settings where singleton for update`;
+  const [settings]=await tx<{automatic:boolean;due:boolean}[]>`select automatic,(last_attempt is null or last_attempt<=now()-make_interval(hours=>interval_hours)+interval '5 minutes') due from research.john_intraday_settings where singleton for update`;
   if(!settings||trigger==="auto"&&(!settings.automatic||!settings.due))return null;
   const runs=await tx<Run[]>`select generation,spec_id,proposal,status,result,audit_status,next_proposal from research.john_intraday_runs order by generation desc`;
   if(runs.some(x=>x.status==="running"||x.audit_status==="running"))return null;
   const previous=runs[0];
+  if(previous?.status==="failed"&&previous.audit_status==="pending"&&trigger!=="auto"&&(trigger!=="baseline-preview"||previous.generation===1)){
+   const [retry]=await tx<{generation:number}[]>`update research.john_intraday_runs set attempts=attempts||jsonb_build_array(jsonb_build_object('status',status,'error',error,'started_at',started_at,'finished_at',finished_at)),status='running',error=null,started_at=now(),finished_at=null where generation=${previous.generation} and jsonb_array_length(attempts)<2 returning generation`;
+   if(!retry)return null;
+   await tx`update research.john_intraday_settings set last_attempt=now() where singleton`;
+   return {proposal:previous.proposal,generation:previous.generation};
+  }
   if(trigger==="baseline-preview"&&previous)return null;
   if(previous&&(previous.status!=="completed"||previous.audit_status!=="completed"||!previous.next_proposal))return null;
   const proposal=previous?.next_proposal??FIRST,id=specId(proposal.spec),generation=(previous?.generation??0)+1;
