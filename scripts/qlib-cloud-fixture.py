@@ -28,7 +28,10 @@ with tempfile.TemporaryDirectory() as directory:
     files = {str(p.relative_to(provider)): hashlib.sha256(p.read_bytes()).hexdigest() for p in provider.rglob("*") if p.is_file()}
     manifest = root / "manifest.json"
     manifest.write_text(json.dumps({"verified": True, "region": "us", "files": files, "membership": [{"date": d, "symbol": s} for d in dates for s in symbols], "classification": "synthetic fixture only"}))
-    result = run([sys.executable, str(Path(__file__).with_name("qlib-research.py")), "--provider", str(provider), "--manifest", str(manifest), "--start", dates[0], "--train-end", dates[399], "--test-start", dates[400], "--test-end", dates[-1]], check=True, capture_output=True, text=True)
+    result = run([sys.executable, str(Path(__file__).with_name("qlib-research.py")), "--provider", str(provider), "--manifest", str(manifest), "--start", dates[0], "--train-end", dates[399], "--test-start", dates[400], "--test-end", dates[-1]], check=False, capture_output=True, text=True)
+    if result.returncode:
+        print(result.stderr[-12000:], file=sys.stderr)
+        raise SystemExit(result.returncode)
     output = json.loads(result.stdout.strip().splitlines()[-1])
     assert output["promotion_allowed"] is False and output["test_sessions"] >= 60
     print(json.dumps({"fixture": "synthetic; not market performance", "qlib_execution": "passed", "train_sessions": output["train_sessions"], "test_sessions": output["test_sessions"], "rank_ic_sessions": output["rank_ic_sessions"]}))

@@ -6,7 +6,7 @@ const hmac=(k:Buffer|string,v:string)=>createHmac("sha256",k).update(v).digest()
 function config(){
  // Verified from Neon branch storage control API; do not use the operational endpoint.
  const u=new URL("https://br-cool-bar-am13en6k.storage.c-5.us-east-1.aws.neon.tech"),region="us-east-1";
- const access=process.env.RESEARCH_AWS_ACCESS_KEY_ID?.trim(),secret=process.env.RESEARCH_AWS_SECRET_ACCESS_KEY?.trim();
+ const access=process.env.BENJI_ARCHIVE_ACCESS_KEY_ID?.trim(),secret=process.env.BENJI_ARCHIVE_SECRET_ACCESS_KEY?.trim();
  if(!access||!secret)throw Error("Research object storage credentials missing");
  return {u,region,access,secret};
 }
