@@ -1,3 +1,5 @@
+import {JohnLabPanel} from "./john-lab-panel";
+import {johnLabState} from "@/lib/research/john-intraday-lab";
 import {requireBetaOwner} from "@/lib/auth/beta";
 import {sql} from "@/lib/db";
 import {researchSql} from "@/lib/db/research";
@@ -20,6 +22,7 @@ type Run={id:string;kind:string;protocol:string;data_cutoff:string;status:string
 const names:Record<string,string>={ed_statistical:"Ed · modelo estadístico",john_daily:"John Diario · filtro fijo",john_hourly:"John Intradiario",fundamental:"Buffy · proxy fundamental",hybrid:"Cliff · proxy híbrido"};
 export default async function TrainingPage(){
  await requireBetaOwner();
+ const john=await johnLabState().catch(()=>null);
  const comparisons=await loadTrainingComparisons();
  const [s]=await sql()<{enabled:boolean;initial_ai_budget_usd:number;monthly_ai_budget_usd:number}[]>`select enabled,initial_ai_budget_usd,monthly_ai_budget_usd from training_settings where id`;
  const runs=await sql()<Run[]>`select id,kind,protocol,data_cutoff::text,status,result-'daily'-'points'-'rebalances'-'coverageAudit'-'settlementAudit'-'partitions' as result,error,ai_cost_usd::float8 from training_runs order by data_cutoff desc,started_at desc limit 20`;
@@ -30,6 +33,7 @@ export default async function TrainingPage(){
  const learnings=await sql()<{id:string;finding:string;status:string;kind:string;data_cutoff:string}[]>`select l.id,l.finding,l.status,r.kind,r.data_cutoff::text from training_learnings l join training_runs r on r.id=l.run_id order by l.created_at desc limit 30`;
  return <div className="space-y-4"><PageHeader title="Training Lab" description="Investigación histórica, replay y validación prospectiva · sin órdenes ni cambios productivos."/>
  <Card><CardBody><div className="flex items-center justify-between gap-3"><div><Badge tone={s.enabled?"pos":"neutral"}>{s.enabled?"Activo · histórico":"Pausado"}</Badge><p className="mt-2 text-xs text-muted">Laboratorio cuantitativo · históricos masivos pausados en producción para proteger la cuota Neon Free. Los datos existentes se conservan.</p></div><form action={setTrainingEnabled}><input type="hidden" name="enabled" value={String(!s.enabled)}/><button className="rounded-lg border border-border px-3 py-2 text-sm">{s.enabled?"Pausar":"Reanudar"}</button></form></div><RunTrainingNow enabled={s.enabled}/><div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4"><Stat label="Experimentos recientes" value={String(runs.length)}/><Stat label="Costo IA registrado" value={fmtUsd(cost.total)}/><Stat label="Reserva inicial IA" value={fmtUsd(s.initial_ai_budget_usd)}/><Stat label="Tope mensual propuesto" value={fmtUsd(s.monthly_ai_budget_usd)}/></div><p className="mt-3 text-xs text-muted">Backtests cuantitativos sin consultas de IA; auditoría Benji con presupuesto independiente por set. Los costos de infraestructura se contabilizan fuera de este registro.</p></CardBody></Card>
+ {john?.settings?<JohnLabPanel settings={john.settings} runs={john.runs}/>:<p className="text-sm text-muted">Laboratorio John no disponible: revisar conexión de investigación.</p>}
  <CloudResearchPanel/>
  <ResearchPanel/>
  <ReferencePanel/>
