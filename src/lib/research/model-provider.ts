@@ -10,8 +10,9 @@ import {withBudgetAdmission} from "@/lib/agent/budget-reservation";
 import {costUsd,worstCaseCallCost} from "@/lib/agent/pricing";
 import {pricingFor} from "@/lib/experiment/analysis";
 import {monthOf,nyDate} from "@/lib/calendar/time";
-import {buildResearchBrief,acceptModelProposals,admitResearchCall,type Finding} from "./model-planner";
+import {buildResearchBrief,acceptModelProposals,type Finding} from "./model-planner";
 import {digest,hypothesisId,type Hypothesis} from "./research-protocol";
+import {calculateResearchReserve} from "./shared-budget";
 const protocol="benji-autonomous-proposals-v1";
 const models=[{model:"gpt-6.2-sol",cap:.25},{model:"gpt-6.3-astra",cap:.75}] as const;
 type Evidence={hypothesis_id:string;spec:{hypothesis:Hypothesis};status:string;result:{result:{excess:number;stressExcess:number;p:number|null}}|null};
@@ -52,19 +53,24 @@ export async function runBenjiModelPlan(familyId:string){
   const reserve=worstCaseCallCost(count.input_tokens,maxOutput,p);
   if(!Number.isFinite(reserve)||reserve<=0||reserve>cap)return {status:"blocked",reason:"Preflight cap"};
   const month=monthOf(nyDate(new Date()));
-  const id=await withBudgetAdmission(async()=>{
+  const id=await withBudgetAdmission(async()=>sql().begin(async tx=>{
+   await tx`select pg_advisory_xact_lock(62511016)`;
    const experiment=await getCurrentExperiment();if(!experiment)return null;
    const {config}=await getConfig(experiment.id);
-   const [settings]=await sql()<{enabled:boolean;benchy:boolean;monthly:number;set_cap:number}[]>`select enabled,benchy_enabled benchy,monthly_ai_budget_usd::float8 monthly,benchy_set_budget_usd::float8 set_cap from training_settings where id`;
+   const [settings]=await tx<{enabled:boolean;benchy:boolean;monthly:number;initial:number;set_cap:number;benji_monthly:number}[]>`select enabled,benchy_enabled benchy,monthly_ai_budget_usd::float8 monthly,initial_ai_budget_usd::float8 initial,benchy_set_budget_usd::float8 set_cap,benchy_monthly_budget_usd::float8 benji_monthly from training_settings where id`;
    if(!settings?.enabled||!settings.benchy)return null;
-   const [lab]=await sql()<{month:number;research:number;set_spent:number}[]>`select coalesce(sum(greatest(coalesce(actual_cost_usd,0),reserved_usd)),0)::float8 month,coalesce(sum(greatest(coalesce(actual_cost_usd,0),reserved_usd)) filter(where protocol=${protocol}),0)::float8 research,coalesce(sum(greatest(coalesce(actual_cost_usd,0),reserved_usd)) filter(where protocol=${protocol} and evidence->>'familyId'=${familyId}),0)::float8 set_spent from training_ai_reviews where to_char(started_at at time zone 'America/New_York','YYYY-MM')=${month}`;
-   const [train]=await sql()<{n:number}[]>`select coalesce(sum(ai_cost_usd),0)::float8 n from training_runs where to_char(started_at at time zone 'America/New_York','YYYY-MM')=${month}`;
-   const labSpent=(lab?.month??0)+(train?.n??0);
-   const shared=config.budget.monthly_limit_usd-await aiCostForMonth(month)-labSpent;
-   if(!admitResearchCall({sharedRemainingUsd:shared,researchRemainingUsd:Math.min(10-(lab?.research??0),settings.monthly-labSpent),setRemainingUsd:Math.min(config.budget.max_run_cost_usd,1,settings.set_cap)-(lab?.set_spent??0),worstCaseUsd:reserve}))return null;
-   const [r]=await sql()<{id:string}[]>`insert into training_ai_reviews(model,protocol,evidence_hash,evidence,status,reserved_usd) values(${model},${protocol},${evidenceHash},${sql().json({familyId,briefHash:brief.hash})},'running',${reserve}) on conflict do nothing returning id`;
+   const [busy]=await tx<{busy:boolean}[]>`select exists(select 1 from agent_runs where status='running') or exists(select 1 from job_runs where status='running' and started_at>now()-interval '20 minutes') busy`;
+   if(busy?.busy)return null;
+   const [lab]=await tx<{month:number;research:number;set_spent:number;lifetime:number}[]>`select coalesce(sum(greatest(coalesce(actual_cost_usd,0),reserved_usd)) filter(where to_char(started_at at time zone 'America/New_York','YYYY-MM')=${month}),0)::float8 month,coalesce(sum(greatest(coalesce(actual_cost_usd,0),reserved_usd)) filter(where protocol=${protocol} and to_char(started_at at time zone 'America/New_York','YYYY-MM')=${month}),0)::float8 research,coalesce(sum(greatest(coalesce(actual_cost_usd,0),reserved_usd)) filter(where protocol=${protocol} and evidence->>'familyId'=${familyId}),0)::float8 set_spent,coalesce(sum(greatest(coalesce(actual_cost_usd,0),reserved_usd)),0)::float8 lifetime from training_ai_reviews`;
+   const [train]=await tx<{month:number;total:number}[]>`select coalesce(sum(ai_cost_usd) filter(where to_char(started_at at time zone 'America/New_York','YYYY-MM')=${month}),0)::float8 month,coalesce(sum(ai_cost_usd),0)::float8 total from training_runs`;
+   const [other]=await tx<{audits:number;ed:number}[]>`select coalesce((select sum(cost_usd) from benchy_audits where to_char(audit_date,'YYYY-MM')=${month}),0)::float8 audits,coalesce((select sum(cost_usd) from ed_runs where to_char(session_date,'YYYY-MM')=${month}),0)::float8 ed`;
+   if(!lab||!train||!other)return null;
+   const globalSpent=await aiCostForMonth(month);
+   const admission=calculateResearchReserve({globalCap:config.budget.monthly_limit_usd,globalSpent,trainingMonthlyCap:settings.monthly,trainingMonthlySpent:lab.month+train.month+other.ed,trainingLifetimeCap:settings.initial,trainingLifetimeSpent:lab.lifetime+train.total,benjiMonthlyCap:settings.benji_monthly,benjiMonthlySpent:other.audits+lab.research,researchMonthlySpent:lab.research,setCap:Math.min(config.budget.max_run_cost_usd,settings.set_cap),setSpent:lab.set_spent,worstCaseUsd:reserve});
+   if(!admission.allowed)return null;
+   const [r]=await tx<{id:string}[]>`insert into training_ai_reviews(model,protocol,evidence_hash,evidence,status,reserved_usd) values(${model},${protocol},${evidenceHash},${sql().json({familyId,briefHash:brief.hash})},'running',${reserve}) on conflict do nothing returning id`;
    return r?.id??null;
-  });
+  }));
   if(!id)return {status:"blocked",reason:"Shared budget admission or existing reservation"};
   let actual:number|null=null,responseId:string|null=null;
   try{
