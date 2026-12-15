@@ -7,6 +7,13 @@ import hashlib
 import json
 from pathlib import Path
 
+def file_hash(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
 def run(provider, manifest, start, train_end, test_start, test_end):
     import numpy as np
     import pandas as pd
@@ -26,7 +33,7 @@ def run(provider, manifest, start, train_end, test_start, test_end):
     if set(actual) != set(expected):
         raise ValueError("Provider files do not match manifest")
     for key, p in actual.items():
-        if not p.resolve().is_relative_to(provider) or hashlib.file_digest(p.open("rb"), "sha256").hexdigest() != expected[key]:
+        if not p.resolve().is_relative_to(provider) or file_hash(p) != expected[key]:
             raise ValueError("Provider checksum mismatch")
     membership = pd.DataFrame(m["membership"])
     if set(membership.columns) != {"date", "symbol"} or membership.duplicated().any():

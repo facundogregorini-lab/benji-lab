@@ -8,13 +8,14 @@ import {getDailyBars} from "@/lib/integrations/alpaca/data";
 import {getCalendar} from "@/lib/integrations/alpaca/trading";
 import {env} from "@/lib/env";
 import {buildCloudDataset,cloudPlan,evaluateCloudDataset,SPY_RANGE} from "./cloud-spy";
-import {digest,validateDataset,type Dataset} from "./research-protocol";
+import {digest,hypothesisId,validateDataset,type Dataset,type Hypothesis} from "./research-protocol";
 import {assertLabTarget,enqueueFamily,processNext,summarizeFamily} from "./durable-queue";
 import {BUCKET,getPrivateArchive,putVerifiedArchive} from "./private-archive";
+import {deriveNextHypotheses,type DevelopmentEvidence} from "./adaptive-hypotheses";
 const sha=(b:Buffer)=>createHash("sha256").update(b).digest("hex");
 type Archive={dataset_hash:string;object_key:string;content_sha256:string;calendar_hash:string;bytes:number;sessions:number};
 const source="alpaca:sip:daily:all+alpaca:calendar";
-export async function persistCloudSpy(){
+export async function persistCloudSpy(round:1|2=1){
  let stage="quota";
  try{
  if(process.env.VERCEL_ENV!=="preview"||env().ALPACA_DATA_FEED_HISTORICAL!=="sip")throw Error("Preview SIP required");
@@ -66,6 +67,27 @@ export async function persistCloudSpy(){
  }
  stage="summary";
  const summary=await summarizeFamily(db,family.id);
+ const initialFamily=family.id;
+ if(round===2&&summary.status==="exploratory"){
+  stage="adaptive-proposals";
+  const rows=await db<{hypothesis_id:string;spec:{hypothesis:Hypothesis};status:string;result:{result:{development:DevelopmentEvidence["development"]}}|null}[]>`select hypothesis_id,spec,status,result from research.lab_jobs where family_id=${initialFamily} order by hypothesis_id`;
+  const proposals=deriveNextHypotheses(rows.map(r=>({id:r.hypothesis_id,strategy:r.spec.hypothesis.strategy,status:r.status,development:r.result?.result.development??null})),8);
+  if(!proposals.length)return {status:"no_new_hypotheses",familyId:initialFamily,aiCostUsd:0,promotionAllowed:false};
+  const ids=proposals.map(h=>({id:hypothesisId(h.strategy)}));
+  let [nextFamily]=await db<{id:string}[]>`select id from research.lab_families where dataset_hash=${d.sha256} and manifest->>'symbol'='SPY' and manifest->'plan'=${db.json(plan as never)}::jsonb and jsonb_array_length(manifest->'hypotheses')=${ids.length} and manifest->'hypotheses' @> ${db.json(ids)}::jsonb limit 1`;
+  if(!nextFamily){
+   const result=await enqueueFamily(db,d,plan,proposals);
+   if(!result.familyId)throw Error("No adaptive family admitted");
+   nextFamily={id:result.familyId};
+  }
+  let followupProcessed=0;
+  const until=Date.now()+20000;
+  while(followupProcessed<8&&Date.now()<until){const result=await processNext(db,d,nextFamily.id);if(result.status==="empty")break;followupProcessed++;}
+  const nextSummary=await summarizeFamily(db,nextFamily.id);
+  const baseSummary=await summarizeFamily(db,initialFamily);
+  const [totals]=await db<{completed:number;failed:number;pending:number}[]>`select count(*) filter(where status='completed')::int completed,count(*) filter(where status='failed')::int failed,count(*) filter(where status in ('queued','running'))::int pending from research.lab_jobs where family_id in (${initialFamily},${nextFamily.id})`;
+  return {status:nextSummary.status==="pending"?"pending":"completed",round:2,initialFamily,nextFamily:nextFamily.id,followupProcessed,totals,trialCount:baseSummary.status==="exploratory"?baseSummary.trials:null,eligible:nextSummary.status==="exploratory"?nextSummary.evidence.filter(e=>e.status==="completed"&&e.pAdjusted!==null&&e.pAdjusted<.05&&e.riskOk&&(e.excess??0)>0&&(e.stressExcess??0)>0).length:null,aiCostUsd:0,promotionAllowed:false};
+ }
  const [counts]=await db<{completed:number;failed:number;pending:number}[]>`select count(*) filter(where status='completed')::int completed,count(*) filter(where status='failed')::int failed,count(*) filter(where status in ('queued','running'))::int pending from research.lab_jobs where family_id=${family.id}`;
  const report=evaluateCloudDataset(d);
  return {status:summary.status==="pending"?"pending":"completed",familyId:family.id,archive:{bytes:archive.bytes,sessions:archive.sessions,contentSha256:archive.content_sha256},counts,processed,report,aiCostUsd:0,promotionAllowed:false};
