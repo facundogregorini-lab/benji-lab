@@ -2,6 +2,8 @@ import "server-only";
 import {inflateRawSync} from "node:zlib";
 import {randomUUID} from "node:crypto";
 import {sql} from "@/lib/db";
+import {researchSql} from "@/lib/db/research";
+import {legacyResearchAdmission} from "@/lib/infra/neon-usage";
 import {env} from "@/lib/env";
 import {fetchWithRetry,RateLimiter} from "@/lib/http";
 import membership from "./training-data/sp500-2015-2026.json";
@@ -60,14 +62,15 @@ async function ready(){
  const [r]=await sql()<{ready:boolean}[]>`select coalesce((select enabled from training_settings where id),false) and not exists(select 1 from data_cache where key like 'lock:%' and key<>'lock:training-lab' and expires_at>now()) and not exists(select 1 from job_runs where status='running' and started_at>now()-interval '20 minutes') as ready`;return !!r?.ready;
 }
 export async function runIdentityHistory(maxChunks=3){
+ const admission=await legacyResearchAdmission();if(!admission.allowed)return {status:"skipped",reason:admission.reason};
  if(!Number.isInteger(maxChunks)||maxChunks<1||maxChunks>8)throw Error("Invalid chunk limit");
  if(!await ready())return {status:"skipped",reason:"Operational priority or paused"};
  const ua=env().SEC_USER_AGENT;if(!ua)return {status:"skipped",reason:"SEC user agent missing"};
  const token=randomUUID(),lock=await sql()`insert into data_cache(key,value,source,expires_at) values('lock:training-lab',${sql().json({token})},'training-lock',now()+interval '10 minutes') on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at where data_cache.expires_at<now() returning key`;
  if(!lock.length)return {status:"skipped",reason:"Training running"};
  try{
-  await sql()`insert into training_history_tasks(dataset,chunk_key,status) select ${DATASET},unnest(${quarters}::text[]),'pending' on conflict do nothing`;
-  const tasks=await sql()<{chunk_key:string}[]>`select chunk_key from training_history_tasks where dataset=${DATASET} and status<>'completed' and (attempts<3 or (chunk_key in ('2026q2','2026q3') and error='Error: SEC HTTP 404')) order by attempts,chunk_key limit ${maxChunks}`;
+  await (await researchSql())`insert into research.training_history_tasks(dataset,chunk_key,status) select ${DATASET},unnest(${quarters}::text[]),'pending' on conflict do nothing`;
+  const tasks=await (await researchSql())<{chunk_key:string}[]>`select chunk_key from research.training_history_tasks where dataset=${DATASET} and status<>'completed' and (attempts<3 or (chunk_key in ('2026q2','2026q3') and error='Error: SEC HTTP 404')) order by attempts,chunk_key limit ${maxChunks}`;
   const started=Date.now();
   for(const t of tasks){
    if(Date.now()-started>200000||!await ready())break;
@@ -79,13 +82,13 @@ export async function runIdentityHistory(maxChunks=3){
     const declared=Number(response.headers.get("content-length")??0);if(declared>32*1024*1024)throw Error("Archive too large");
     const bytes=Buffer.from(await response.arrayBuffer());if(bytes.length>32*1024*1024)throw Error("Archive too large");
     const evidence=parseIssuerEvidence(submissionText(bytes));
-    await sql().begin(async tx=>{
-     await tx`insert into training_history_chunks(dataset,chunk_key,source,payload,observations) values(${DATASET},${t.chunk_key},${url},${sql().json(evidence)},${evidence.length}) on conflict do nothing`;
-     await tx`update training_history_tasks set status='completed',attempts=attempts+1,error=null,updated_at=now() where dataset=${DATASET} and chunk_key=${t.chunk_key}`;
+    await (await researchSql()).begin(async tx=>{
+     await tx`insert into research.training_history_chunks(dataset,chunk_key,source,payload,observations) values(${DATASET},${t.chunk_key},${url},${sql().json(evidence)},${evidence.length}) on conflict do nothing`;
+     await tx`update research.training_history_tasks set status='completed',attempts=attempts+1,error=null,updated_at=now() where dataset=${DATASET} and chunk_key=${t.chunk_key}`;
     });
-   }catch(e){await sql()`update training_history_tasks set status='failed',attempts=attempts+1,error=${String(e).slice(0,500)},updated_at=now() where dataset=${DATASET} and chunk_key=${t.chunk_key}`;}
+   }catch(e){await (await researchSql())`update research.training_history_tasks set status='failed',attempts=attempts+1,error=${String(e).slice(0,500)},updated_at=now() where dataset=${DATASET} and chunk_key=${t.chunk_key}`;}
   }
-  const progress=await sql()`select status,count(*)::int as chunks from training_history_tasks where dataset=${DATASET} group by status`;
+  const progress=await (await researchSql())`select status,count(*)::int as chunks from research.training_history_tasks where dataset=${DATASET} group by status`;
   return {status:"finished",progress,aiCostUsd:0};
  }finally{await sql()`update data_cache set expires_at=now() where key='lock:training-lab' and value->>'token'=${token}`;}
 }
