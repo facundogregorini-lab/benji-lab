@@ -9,26 +9,30 @@ export async function assertLabTarget(sql:Sql){
 }
 export async function enqueueFamily(sql:Sql,d:Dataset,p:Plan,proposals?:readonly Hypothesis[]){
  validatePlan(p,d);
- const hypotheses=planNext([],p.maxCandidates,proposals);
- if(!hypotheses.length)throw Error("Empty family");
- const manifest={protocol:"durable-research-v1",symbol:d.symbol,source:d.source,datasetHash:d.sha256,plan:p,hypotheses:hypotheses.map(h=>({id:hypothesisId(h.strategy),...h}))};
- const id=digest(manifest);
  await assertLabTarget(sql);
- await sql.begin(async tx=>{
+ return sql.begin(async tx=>{
+  // Single research-only admission lock: prevent duplicate hypotheses across families.
+  await tx`select pg_advisory_xact_lock(1728409123)`;
+  const prior=await tx<{hypothesis_id:string}[]>`select j.hypothesis_id from research.lab_jobs j join research.lab_families f on f.id=j.family_id where f.dataset_hash=${d.sha256} and f.manifest->>'symbol'=${d.symbol} and f.manifest->'plan'=${sql.json(p as never)}::jsonb limit 501`;
+  if(prior.length>=500)throw Error("Research history cap; manual review required");
+  const hypotheses=planNext(prior.map(r=>r.hypothesis_id),Math.min(p.maxCandidates,500-prior.length),proposals);
+  if(!hypotheses.length)return {familyId:null,jobs:0};
+  const manifest={protocol:"durable-research-v1",symbol:d.symbol,source:d.source,datasetHash:d.sha256,plan:p,hypotheses:hypotheses.map(h=>({id:hypothesisId(h.strategy),...h}))};
+  const id=digest(manifest);
   await tx`insert into research.lab_families(id,dataset_hash,manifest) values(${id},${d.sha256},${sql.json(manifest as never)}) on conflict do nothing`;
   for(const h of manifest.hypotheses){
    const jobId=digest({id,h:h.id});
    await tx`insert into research.lab_jobs(id,family_id,dataset_hash,hypothesis_id,spec) values(${jobId},${id},${d.sha256},${h.id},${sql.json({plan:p,hypothesis:{strategy:h.strategy,reason:h.reason}} as never)}) on conflict do nothing`;
   }
+  return {familyId:id,jobs:hypotheses.length};
  });
- return {familyId:id,jobs:hypotheses.length};
 }
 type Job={id:string;family_id:string;spec:{plan:Plan;hypothesis:Hypothesis};attempts:number};
-export async function processNext(sql:Sql,d:Dataset){
+export async function processNext(sql:Sql,d:Dataset,familyId?:string){
  await assertLabTarget(sql);
  const token=randomUUID();
- await sql`update research.lab_jobs set status='failed',error='Lease exhausted',finished_at=now() where dataset_hash=${d.sha256} and status='running' and lease_until<now() and attempts>=3`;
- const [job]=await sql<Job[]>`with next as (select id from research.lab_jobs where dataset_hash=${d.sha256} and attempts<3 and (status='queued' or (status='running' and lease_until<now())) order by created_at,id for update skip locked limit 1) update research.lab_jobs j set status='running',lease_token=${token},lease_until=now()+interval '5 minutes',attempts=j.attempts+1 from next where j.id=next.id returning j.id,j.family_id,j.spec,j.attempts`;
+ await sql`update research.lab_jobs set status='failed',error='Lease exhausted',finished_at=now() where dataset_hash=${d.sha256} and (${familyId??null}::text is null or family_id=${familyId??null}) and status='running' and lease_until<now() and attempts>=3`;
+ const [job]=await sql<Job[]>`with next as (select id from research.lab_jobs where dataset_hash=${d.sha256} and (${familyId??null}::text is null or family_id=${familyId??null}) and attempts<3 and (status='queued' or (status='running' and lease_until<now())) order by created_at,id for update skip locked limit 1) update research.lab_jobs j set status='running',lease_token=${token},lease_until=now()+interval '5 minutes',attempts=j.attempts+1 from next where j.id=next.id returning j.id,j.family_id,j.spec,j.attempts`;
  if(!job)return {status:"empty" as const};
  try{
   const report=runResearch(d,job.spec.plan,[],[job.spec.hypothesis]);
@@ -47,9 +51,11 @@ export async function summarizeFamily(sql:Sql,id:string){
  if(!family)throw Error("Missing family");
  const rows=await sql<{hypothesis_id:string;status:string;result:{result:{p:number|null;excess:number;stressExcess:number;validation:{drawdownPct:number}};controls:{drawdownPct:number}[]}|null;error:string|null}[]>`select hypothesis_id,status,result,error from research.lab_jobs where family_id=${id} order by hypothesis_id`;
  if(rows.some(r=>r.status==="queued"||r.status==="running"))return {status:"pending" as const,finished:rows.filter(r=>r.status==="completed"||r.status==="failed").length,total:rows.length};
- // Bonferroni counts the full preregistered family, including failures. Not independent evidence.
- const evidence=rows.map(r=>({id:r.hypothesis_id,status:r.status,pAdjusted:r.result?.result.p!=null?Math.min(1,r.result.result.p*rows.length):null,excess:r.result?.result.excess??null,stressExcess:r.result?.result.stressExcess??null,riskOk:r.result? r.result.result.validation.drawdownPct<=r.result.controls[1].drawdownPct:false,error:r.error}));
- const summary={status:"exploratory" as const,familyId:id,evidence,promotionAllowed:false as const};
+ // Count all hypotheses across families on this same data and plan, not only this batch.
+ const [scope]=await sql<{n:number}[]>`select count(*)::int n from research.lab_jobs j join research.lab_families f on f.id=j.family_id join research.lab_families base on base.id=${id} where f.dataset_hash=base.dataset_hash and f.manifest->>'symbol'=base.manifest->>'symbol' and f.manifest->'plan'=base.manifest->'plan'`;
+ const trials=Math.max(rows.length,scope?.n??0);
+ const evidence=rows.map(r=>({id:r.hypothesis_id,status:r.status,pAdjusted:r.result?.result.p!=null?Math.min(1,r.result.result.p*trials):null,excess:r.result?.result.excess??null,stressExcess:r.result?.result.stressExcess??null,riskOk:r.result? r.result.result.validation.drawdownPct<=r.result.controls[1].drawdownPct:false,error:r.error}));
+ const summary={status:"exploratory" as const,familyId:id,trials,evidence,promotionAllowed:false as const};
  await sql`insert into research.lab_findings(id,family_id,evidence) values(${digest(summary)},${id},${sql.json(summary as never)}) on conflict do nothing`;
  return summary;
 }
