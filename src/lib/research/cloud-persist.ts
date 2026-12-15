@@ -15,30 +15,40 @@ const sha=(b:Buffer)=>createHash("sha256").update(b).digest("hex");
 type Archive={dataset_hash:string;object_key:string;content_sha256:string;calendar_hash:string;bytes:number;sessions:number};
 const source="alpaca:sip:daily:all+alpaca:calendar";
 export async function persistCloudSpy(){
+ let stage="quota";
+ try{
  if(process.env.VERCEL_ENV!=="preview"||env().ALPACA_DATA_FEED_HISTORICAL!=="sip")throw Error("Preview SIP required");
  const infra=await neonInfrastructure(RESEARCH_PROJECT_ID,true);
  if(!infra.allowHistorical)throw Error("Research quota not verified");
+ stage="research-connection";
  const db=await researchSql();await assertLabTarget(db);
  // Exact fixed single source/date window. Concurrent invocations may download the same immutable content, not expand the workload.
+ stage="manifest-lookup";
  let [archive]=await db<Archive[]>`select dataset_hash,object_key,content_sha256,calendar_hash,bytes,sessions from research.lab_direct_archives where symbol='SPY' and source=${source} and first_date='2016-01-04' and last_date='2026-12-10' order by created_at limit 1`;
  let d:Dataset;
  if(archive){
+  stage="archive-read";
   const blob=await getPrivateArchive(archive.object_key);
   if(!blob||blob.length!==archive.bytes||sha(blob)!==archive.content_sha256)throw Error("Stored archive integrity failed");
   d=JSON.parse(gunzipSync(blob,{maxOutputLength:2000000}).toString("utf8")) as Dataset;
   validateDataset(d);
   if(d.sha256!==archive.dataset_hash||digest(d.expectedSessions)!==archive.calendar_hash||d.bars.length!==archive.sessions)throw Error("Stored manifest mismatch");
  }else{
+  stage="alpaca-fetch";
   const {start,end}=SPY_RANGE;
   const [raw,cal]=await Promise.all([getDailyBars(["SPY"],start,end+"T23:59:59Z","all"),getCalendar(start,end)]);
+  stage="dataset-validation";
   d=buildCloudDataset(raw.SPY??[],cal);
   if(d.expectedSessions[0]!=="2016-01-04"||d.expectedSessions.at(-1)!=="2026-12-10")throw Error("Unexpected coverage boundary");
   const blob=gzipSync(Buffer.from(JSON.stringify(d))),key="spy/daily/"+d.sha256+".json.gz";
+  stage="archive-write";
   const contentHash=await putVerifiedArchive(key,blob);
+  stage="manifest-write";
   await db`insert into research.lab_direct_archives(dataset_hash,symbol,source,calendar_hash,bucket,object_key,content_sha256,bytes,sessions,first_date,last_date,status,provenance) values(${d.sha256},${d.symbol},${d.source},${digest(d.expectedSessions)},${BUCKET},${key},${contentHash},${blob.length},${d.bars.length},${d.expectedSessions[0]},${d.expectedSessions.at(-1)!},'validated_exploratory',${db.json({priceEndpoint:"Alpaca SIP adjusted daily",calendarEndpoint:"Alpaca calendar",normalization:"cloud-spy-v1",readback:true,limitations:"Separate endpoints from same provider; adjusted data is historical exploratory only, not an independent PIT universe."})}) on conflict do nothing`;
   [archive]=await db<Archive[]>`select dataset_hash,object_key,content_sha256,calendar_hash,bytes,sessions from research.lab_direct_archives where dataset_hash=${d.sha256}`;
   if(!archive||archive.content_sha256!==contentHash)throw Error("Manifest write failed");
  }
+ stage="durable-family";
  const plan=cloudPlan(d);
  let [family]=await db<{id:string}[]>`select id from research.lab_families where dataset_hash=${d.sha256} and manifest->>'symbol'='SPY' and manifest->'plan'=${db.json(plan as never)}::jsonb order by registered_at limit 1`;
  if(!family){
@@ -46,6 +56,7 @@ export async function persistCloudSpy(){
   if(!admitted.familyId)throw Error("No family admitted");
   family={id:admitted.familyId};
  }
+ stage="queue-execution";
  const deadline=Date.now()+35000;
  let processed=0;
  while(processed<40&&Date.now()<deadline){
@@ -53,8 +64,10 @@ export async function persistCloudSpy(){
   if(result.status==="empty")break;
   processed++;
  }
+ stage="summary";
  const summary=await summarizeFamily(db,family.id);
  const [counts]=await db<{completed:number;failed:number;pending:number}[]>`select count(*) filter(where status='completed')::int completed,count(*) filter(where status='failed')::int failed,count(*) filter(where status in ('queued','running'))::int pending from research.lab_jobs where family_id=${family.id}`;
  const report=evaluateCloudDataset(d);
  return {status:summary.status==="pending"?"pending":"completed",familyId:family.id,archive:{bytes:archive.bytes,sessions:archive.sessions,contentSha256:archive.content_sha256},counts,processed,report,aiCostUsd:0,promotionAllowed:false};
+ }catch(e){const err=e as {code?:unknown;message?:unknown};const code=typeof err.code==="string"&&/^[A-Z0-9_]{1,40}$/.test(err.code)?err.code:null;const msg=typeof err.message==="string"?err.message:"";const safe=/^(Research (storage (read|write) failed: \d+|object storage credentials missing|quota not verified)|Unexpected research storage endpoint|Archive read-back mismatch|Immutable archive mismatch|Unexpected coverage boundary|Stored archive integrity failed|Manifest write failed)$/.test(msg)?msg:null;throw Error("Cloud stage "+stage+(code?" code "+code:"")+(safe?" "+safe:""));}
 }
