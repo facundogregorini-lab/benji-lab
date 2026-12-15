@@ -5,7 +5,7 @@ import { createNeonAuth } from "@neon/auth/next/server";
 export async function proxy(request: NextRequest) {
   // Vercel Preview is SSO-protected; exact read-only probes return only health or aggregate public-market research diagnostics.
   // Keep every production route and all other preview routes under existing app auth.
-  if (process.env.VERCEL_ENV === "preview" && ["/api/research/preview-health","/api/research/cloud-spy-preview","/api/research/cloud-persist-preview"].includes(request.nextUrl.pathname)) return NextResponse.next();
+  if (process.env.VERCEL_ENV === "preview" && ["/api/research/preview-health","/api/research/cloud-spy-preview","/api/research/cloud-persist-preview","/api/research/cloud-sector-preview"].includes(request.nextUrl.pathname)) return NextResponse.next();
   const baseUrl = process.env.NEON_AUTH_BASE_URL;
   const secret = process.env.NEON_AUTH_COOKIE_SECRET;
   if (!baseUrl || !secret || secret.length < 32) return NextResponse.next();

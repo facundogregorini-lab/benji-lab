@@ -11,7 +11,7 @@ function config(){
  return {u,region,access,secret};
 }
 async function request(method:"GET"|"PUT",key:string,body:Buffer=Buffer.alloc(0)){
- if(!/^spy\/daily\/[a-f0-9]{64}\.json\.gz$/.test(key)||body.length>1000000)throw Error("Invalid archive key/size");
+ if(! /^(?:spy|sectors)\/daily\/[a-f0-9]{64}\.json\.gz$/.test(key)||body.length>1000000)throw Error("Invalid archive key/size");
  const c=config(),url=new URL("/"+BUCKET+"/"+key,c.u),stamp=new Date().toISOString().replace(/[:-]|\.\d{3}/g,""),day=stamp.slice(0,8),hash=sha(body);
  const signed="host;x-amz-content-sha256;x-amz-date",headers="host:"+url.host+"\nx-amz-content-sha256:"+hash+"\nx-amz-date:"+stamp+"\n";
  const canonical=[method,url.pathname,"",headers,signed,hash].join("\n"),scope=day+"/"+c.region+"/s3/aws4_request";
