@@ -4,10 +4,10 @@ export const BUCKET="benji-research-archive";
 const sha=(v:Buffer|string)=>createHash("sha256").update(v).digest("hex");
 const hmac=(k:Buffer|string,v:string)=>createHmac("sha256",k).update(v).digest();
 function config(){
- const endpoint=process.env.RESEARCH_AWS_ENDPOINT_URL_S3,region=process.env.RESEARCH_AWS_REGION,access=process.env.RESEARCH_AWS_ACCESS_KEY_ID,secret=process.env.RESEARCH_AWS_SECRET_ACCESS_KEY;
- if(!endpoint||!region||!access||!secret)throw Error("Research object storage credentials missing");
- const u=new URL(endpoint);
- if(u.protocol!=="https:"||!/^br-cool-bar-am13en6k\.storage\.[a-z0-9.-]+\.aws\.neon\.tech$/.test(u.hostname)||u.pathname!=="/"||u.search||u.hash||u.username||u.password||u.port||!/^[a-z0-9-]{3,30}$/.test(region))throw Error("Unexpected research storage endpoint");
+ // Verified from Neon branch storage control API; do not use the operational endpoint.
+ const u=new URL("https://br-cool-bar-am13en6k.storage.c-5.us-east-1.aws.neon.tech"),region="us-east-1";
+ const access=process.env.RESEARCH_AWS_ACCESS_KEY_ID?.trim(),secret=process.env.RESEARCH_AWS_SECRET_ACCESS_KEY?.trim();
+ if(!access||!secret)throw Error("Research object storage credentials missing");
  return {u,region,access,secret};
 }
 async function request(method:"GET"|"PUT",key:string,body:Buffer=Buffer.alloc(0)){
