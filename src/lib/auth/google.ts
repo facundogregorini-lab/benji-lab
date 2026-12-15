@@ -12,7 +12,8 @@ export async function authorizedGoogleAdmin(email:string){
  return rows.length>0;
 }
 // Only Google OIDC, no adapter and no persisted Google access/refresh token.
-const config=NextAuth(()=>({
+// Static config keeps the Auth.js proxy wrapper synchronous at construction.
+const config=NextAuth({
  providers:[Google({clientId:process.env.AUTH_GOOGLE_ID,clientSecret:process.env.AUTH_GOOGLE_SECRET,checks:["pkce","state","nonce"],authorization:{params:{scope:"openid email profile"}}})],
  secret:process.env.AUTH_SECRET,
  trustHost:true,
@@ -39,7 +40,7 @@ const config=NextAuth(()=>({
    return ADMIN_AUTH_ORIGIN+"/dashboard";
   },
  }
-}));
+});
 export const {auth:googleAuth,handlers:googleHandlers,signIn:googleSignIn,signOut:googleSignOut}=config;
 export async function googleSessionEmail():Promise<string|null>{
  if(!googleEnabled())return null;
