@@ -1,0 +1,85 @@
+import "server-only";
+import OpenAI from "openai";
+import {sql} from "@/lib/db";
+import {researchSql} from "@/lib/db/research";
+import {getCurrentExperiment,getConfig,aiCostForMonth} from "@/lib/data/repo";
+import {env} from "@/lib/env";
+import {neonInfrastructure} from "@/lib/infra/neon-usage";
+import {PRODUCTION_PROJECT_ID,RESEARCH_PROJECT_ID} from "@/lib/db/research-policy";
+import {withBudgetAdmission} from "@/lib/agent/budget-reservation";
+import {costUsd,worstCaseCallCost} from "@/lib/agent/pricing";
+import {pricingFor} from "@/lib/experiment/analysis";
+import {monthOf,nyDate} from "@/lib/calendar/time";
+import {buildResearchBrief,acceptModelProposals,admitResearchCall,type Finding} from "./model-planner";
+import {digest,hypothesisId,type Hypothesis} from "./research-protocol";
+const protocol="benji-autonomous-proposals-v1";
+const models=[{model:"gpt-6.2-sol",cap:.25},{model:"gpt-6.3-astra",cap:.75}] as const;
+type Evidence={hypothesis_id:string;spec:{hypothesis:Hypothesis};status:string;result:{result:{excess:number;stressExcess:number;p:number|null}}|null};
+type Prior={status:string;review:{proposals:Hypothesis[]}|null};
+const schema={type:"object",additionalProperties:false,required:["proposals"],properties:{proposals:{type:"array",items:{type:"object",additionalProperties:false,required:["strategy","reason"],properties:{strategy:{anyOf:[
+ {type:"object",additionalProperties:false,required:["kind","lookback"],properties:{kind:{type:"string",enum:["trend","momentum"]},lookback:{type:"integer"}}},
+ {type:"object",additionalProperties:false,required:["kind","lookback","entryPct"],properties:{kind:{type:"string",enum:["mean_reversion","regime"]},lookback:{type:"integer"},entryPct:{type:"integer"}}}
+]},reason:{type:"string"}}}}}};
+// Manual, explicit opt-in only. Existing production ledger is used for small cost reservations,
+// never for historical data. No paid calls when quota, pricing, data, or budget are unverified.
+export async function runBenjiModelPlan(familyId:string){
+ if(process.env.BENJI_RESEARCH_MODEL_ENABLED!=="true"||!/^[a-f0-9]{64}$/.test(familyId))return {status:"blocked",reason:"Disabled or invalid family"};
+ const infra=await Promise.all([neonInfrastructure(PRODUCTION_PROJECT_ID,true),neonInfrastructure(RESEARCH_PROJECT_ID,true)]);
+ if(infra.some(x=>!x.allowHistorical))return {status:"blocked",reason:"Infrastructure quota not verified"};
+ const db=await researchSql();
+ const [ready]=await db<{ok:boolean}[]>`select exists(select 1 from research.dataset_inventory where status='verified') and exists(select 1 from research.lab_families where id=${familyId}) and not exists(select 1 from research.lab_jobs where family_id=${familyId} and status in ('queued','running')) as ok`;
+ if(!ready?.ok)return {status:"blocked",reason:"No completed research family or verified dataset"};
+ const rows=await db<Evidence[]>`select hypothesis_id,spec,status,result from research.lab_jobs where family_id=${familyId} order by hypothesis_id limit 100`;
+ if(!rows.length)return {status:"blocked",reason:"No findings"};
+ const findings:Finding[]=rows.map(r=>({hypothesisId:r.hypothesis_id,strategy:r.spec.hypothesis.strategy,status:r.status,excess:r.result?.result.excess??null,stressExcess:r.result?.result.stressExcess??null,pAdjusted:null}));
+ const brief=buildResearchBrief(findings),prior=rows.map(r=>r.hypothesis_id);
+ const key=env().OPENAI_API_KEY;if(!key)return {status:"blocked",reason:"Provider unavailable"};
+ const client=new OpenAI({apiKey:key,maxRetries:0,timeout:90000});
+ let proposed:Hypothesis[]=[];
+ for(const {model,cap} of models){
+  const isReview=model==="gpt-6.3-astra";
+  if(isReview&&!proposed.length)return {status:"completed",proposals:[]};
+  const input=JSON.stringify({brief:brief.input,proposals:isReview?proposed:[]});
+  const instructions=brief.instructions+(isReview?" Critically review the Sol candidates. Return only an unchanged subset of those candidate strategies (no new strategy). Reject weak or duplicate proposals.":"");
+  const evidenceHash=digest({familyId,model,input,instructions});
+  const [previous]=await sql()<Prior[]>`select status,review from training_ai_reviews where model=${model} and protocol=${protocol} and evidence_hash=${evidenceHash}`;
+  if(previous){
+   if(previous.status!=="completed"||!previous.review)return {status:"blocked",reason:"Prior submission not completed; no retry"};
+   proposed=previous.review.proposals;continue;
+  }
+  const p=pricingFor(model),maxOutput=2000,format={type:"json_schema" as const,name:"benji_proposals",schema,strict:true};
+  const count=await client.responses.inputTokens.count({model,instructions,input,text:{format}});
+  const reserve=worstCaseCallCost(count.input_tokens,maxOutput,p);
+  if(!Number.isFinite(reserve)||reserve<=0||reserve>cap)return {status:"blocked",reason:"Preflight cap"};
+  const month=monthOf(nyDate(new Date()));
+  const id=await withBudgetAdmission(async()=>{
+   const experiment=await getCurrentExperiment();if(!experiment)return null;
+   const {config}=await getConfig(experiment.id);
+   const [settings]=await sql()<{enabled:boolean;benchy:boolean;monthly:number;set_cap:number}[]>`select enabled,benchy_enabled benchy,monthly_ai_budget_usd::float8 monthly,benchy_set_budget_usd::float8 set_cap from training_settings where id`;
+   if(!settings?.enabled||!settings.benchy)return null;
+   const [lab]=await sql()<{month:number;research:number;set_spent:number}[]>`select coalesce(sum(greatest(coalesce(actual_cost_usd,0),reserved_usd)),0)::float8 month,coalesce(sum(greatest(coalesce(actual_cost_usd,0),reserved_usd)) filter(where protocol=${protocol}),0)::float8 research,coalesce(sum(greatest(coalesce(actual_cost_usd,0),reserved_usd)) filter(where protocol=${protocol} and evidence->>'familyId'=${familyId}),0)::float8 set_spent from training_ai_reviews where to_char(started_at at time zone 'America/New_York','YYYY-MM')=${month}`;
+   const [train]=await sql()<{n:number}[]>`select coalesce(sum(ai_cost_usd),0)::float8 n from training_runs where to_char(started_at at time zone 'America/New_York','YYYY-MM')=${month}`;
+   const labSpent=(lab?.month??0)+(train?.n??0);
+   const shared=config.budget.monthly_limit_usd-await aiCostForMonth(month)-labSpent;
+   if(!admitResearchCall({sharedRemainingUsd:shared,researchRemainingUsd:Math.min(10-(lab?.research??0),settings.monthly-labSpent),setRemainingUsd:Math.min(config.budget.max_run_cost_usd,1,settings.set_cap)-(lab?.set_spent??0),worstCaseUsd:reserve}))return null;
+   const [r]=await sql()<{id:string}[]>`insert into training_ai_reviews(model,protocol,evidence_hash,evidence,status,reserved_usd) values(${model},${protocol},${evidenceHash},${sql().json({familyId,briefHash:brief.hash})},'running',${reserve}) on conflict do nothing returning id`;
+   return r?.id??null;
+  });
+  if(!id)return {status:"blocked",reason:"Shared budget admission or existing reservation"};
+  let actual:number|null=null,responseId:string|null=null;
+  try{
+   const resp=await client.responses.create({model,instructions,input,text:{format},reasoning:{effort:isReview?"max":"low"},max_output_tokens:maxOutput,store:false});
+   responseId=resp.id;
+   if(resp.usage)actual=costUsd({input_tokens:resp.usage.input_tokens,cached_tokens:resp.usage.input_tokens_details?.cached_tokens??0,cache_write_tokens:0,output_tokens:resp.usage.output_tokens,reasoning_tokens:resp.usage.output_tokens_details?.reasoning_tokens??0},p);
+   if(actual===null||actual>reserve||resp.status!=="completed")throw Error("Unverified provider completion/cost");
+   const accepted=acceptModelProposals(JSON.parse(resp.output_text),prior,brief.input.maxProposals);
+   if(isReview&&accepted.some(a=>!proposed.some(b=>hypothesisId(a.strategy)===hypothesisId(b.strategy))))throw Error("Reviewer introduced new candidate");
+   proposed=accepted;
+   await sql()`update training_ai_reviews set status='completed',actual_cost_usd=${actual},response_id=${responseId},review=${sql().json({proposals:proposed} as never)},finished_at=now() where id=${id} and status='running'`;
+  }catch(e){
+   await sql()`update training_ai_reviews set status='failed',actual_cost_usd=${actual},response_id=${responseId},error=${String(e).slice(0,300)},finished_at=now() where id=${id} and status='running'`;
+   return {status:"blocked",reason:"Provider submission failed or ambiguous; reserve retained, no retry"};
+  }
+ }
+ return {status:"completed",proposals:proposed};
+}
