@@ -6,9 +6,10 @@ export type StrategySpec=
  |{kind:"buy_hold"}
  |{kind:"trend";lookback:number}
  |{kind:"momentum";lookback:number}
- |{kind:"mean_reversion";lookback:number;entryPct:number};
+ |{kind:"mean_reversion";lookback:number;entryPct:number}
+ |{kind:"regime";lookback:number;entryPct:number};
 export type ExperimentSpec={strategy:StrategySpec;start:string;end:string;costBps:number};
-const version="benji-offline-daily-v1";
+const version="benji-offline-daily-v2";
 const hash=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const dateOk=(d:string)=>/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
 const integer=(n:number,min:number,max:number)=>Number.isInteger(n)&&n>=min&&n<=max;
@@ -21,7 +22,7 @@ export function canonicalSpec(s:ExperimentSpec):ExperimentSpec{
  case "buy_hold":exactKeys(k,["kind"]);strategy={kind:k.kind};break;
  case "trend":case "momentum":
   exactKeys(k,["kind","lookback"]);if(!integer(k.lookback,2,252))throw Error("Invalid lookback");strategy={kind:k.kind,lookback:k.lookback};break;
- case "mean_reversion":
+ case "mean_reversion":case "regime":
   exactKeys(k,["kind","lookback","entryPct"]);if(!integer(k.lookback,2,252)||!integer(k.entryPct,1,20))throw Error("Invalid mean reversion");strategy={kind:k.kind,lookback:k.lookback,entryPct:k.entryPct};break;
  default:throw Error("Unsupported strategy");
  }
@@ -43,6 +44,7 @@ export function runStrategyExperiment(input:readonly ResearchBar[],raw:Experimen
    case "buy_hold":target=true;break;
    case "trend":target=prior>=(prefix[i]-prefix[i-k.lookback])/k.lookback;break;
    case "momentum":target=prior>bars[i-1-k.lookback].close;break;
+   case "regime":{const avg=(prefix[i]-prefix[i-k.lookback])/k.lookback;const change=prior/bars[i-1-k.lookback].close-1;target=change>=0?prior>=avg:qty>0?prior<avg:prior<=avg*(1-k.entryPct/100);break;}
    case "mean_reversion":{const avg=(prefix[i]-prefix[i-k.lookback])/k.lookback;target=qty>0?prior<avg:prior<=avg*(1-k.entryPct/100);break;}
   }
   if(target&&qty===0){qty=cash/(b.open*(1+fee));fees+=qty*b.open*fee;cash=0;transactions++;fills.push({date:b.date,signalDate:bars[i-1].date,side:"buy",price:b.open});}

@@ -1,15 +1,28 @@
 # Benji — autonomous research engine
 
-Use **Benji** as the product and researcher name. Existing legacy benchy paths and database identifiers remain unchanged for compatibility.
+Use **Benji** as product and researcher name. Existing legacy benchy paths and database identifiers remain unchanged for compatibility.
 
-## Increment 1 (offline only)
-The deterministic strategy-experiment module accepts an allowlisted structured hypothesis, a frozen daily date window and a cost assumption. Supports buy-and-hold, moving-average trend, momentum and mean reversion (long/cash only). Uses prior closes and next-open fills. Returns experiment/data hashes, costs, fills and risk metrics; caps batches at 100 and rejects duplicate specs. No model calls, database access, credentials, scheduled jobs or production changes.
+## Offline increments
+- Deterministic long/cash daily simulator with prior-close signals, next-open execution, illustrative fees and frozen hashes.
+- Allowlisted trend, momentum, reversal and regime-switch candidates. Forty fixed starting variants; accepts bounded structured proposals with a rationale (no generated executable code).
+- Chronologically separated development, validation and observed windows, cost stress, buy-and-hold control, Newey-West and within-batch Holm tests. All historical results remain exploratory. Candidate shortlist based only on validation, never observed window.
+- Append-only-by-convention local journal, checksums, replayable manifests, failed hypothesis records, no duplicate hypotheses for the same symbol/data/plan. No claim of tamper-proof storage.
+- Explicit future-session registration and evaluation; missing or incomplete calendar blocks review. Human review only, no promotion or order submission.
 
-The caller must provide audited adjusted prices with consistent open/close adjustments, an exchange calendar and verified completeness. The runner does not prove data quality, timestamp availability, trading-calendar completeness, or independent holdout status. Cash earns zero, shares are fractional, costs are illustrative; no shorting, market impact, bid/ask or financing. No automatic ranking or promotion. All results are exploratory.
+CLI examples (local audited files outside Git, no broker/API keys):
+```sh
+node --import tsx scripts/benji-research.ts cycle ~/benji-research/journal dataset.json plan.json
+node --import tsx scripts/benji-research.ts cycle ~/benji-research/journal dataset.json plan.json proposals.json
+node --import tsx scripts/benji-research.ts freeze ~/benji-research/journal REPORT_ID HYPOTHESIS_ID future-sessions.json
+node --import tsx scripts/benji-research.ts observe ~/benji-research/journal CANDIDATE_ID updated-dataset.json
+```
+Dataset: symbol, source, adjustment:"all", bars [{date,open,close}], expectedSessions [ISO dates], sha256 of JSON.stringify of normalized bars in that order. Calendar and prices must come from independently audited data, not generated from bars alone. Plan: development/validation/observed {start,end}, costBps, stressBps, maxCandidates. Windows each at least 60 sessions. Provide enough pre-window warmup for every hypothesis. Proposals: [{strategy,reason}], see StrategySpec. Journal is single-operator, no concurrent scheduling.
 
-## Next gates
-1. Verify research archive migration and quota headroom; use a local/offline runner with point-in-time data and a dataset manifest. Never pull historical bulk data from production while admission is blocked.
-2. Persist immutable hypothesis, data and result IDs; record failed runs, costs, selection history and evidence. Reuse prior John ablations rather than claiming independent evidence.
-3. Add calendar and data validation, walk-forward splits, costs/exposure-matched controls, multiple-testing correction, and sealed prospective evaluation. Freeze specs before independent data arrives.
-4. Connect Benji to a constrained proposal schema, deterministic execution queue and budget admission. Proposed incremental cap USD 5–10/month, within existing shared budget, not additive without approval. No paid calls or cron enablement in this increment.
-5. Add shadow paper candidates and human review for promotion. Keep existing agents unchanged. Qlib integration is contingent on verified data and isolated compute; not required by this initial module.
+## Limits and production gates
+No paid model calls, database access, scheduled jobs, orders or deployment changes in this increment. Existing John variants and allocation research remain unchanged. No evidence of alpha: static control is not risk/exposure matched, family correction is batch-local, no independent timestamps, no intraday or short execution, no corporate-action or point-in-time audit beyond caller manifest, no realistic execution model. Cash yields zero. No automatic ranking across batches or promotion. Synthetic tests establish code behavior, not market performance.
+
+1. Verify research archive migration, quota headroom, calendar/data provenance and isolated compute. Never read bulk production history when admission is blocked. Connect DuckDB/Parquet and Qlib only after data validation; Qlib integration not complete.
+2. Connect research-only durable database and bounded worker queue (transactional deduplication, reservations, concurrent lease, journal reconciliation). This local journal is a precursor, not a production database.
+3. Add matched exposure controls, walk-forward/blocked bootstrap, Deflated Sharpe and correction over the complete research history; independent sealed prospective family and power.
+4. Connect Sol/Astra proposal and review under existing shared budget, cap USD 5–10/month subject to actual admission. Use prior failures and results as context. No paid calls or automatic cron enablement until verified.
+5. Run prospective shadow candidates with identical paper execution conditions, evaluate against existing John and passive control. Extend to Buffy/Cliff/Ed, add risk-bounded portfolio meta-research only after validation. No real-money trading or automatic production promotion.
