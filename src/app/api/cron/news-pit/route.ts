@@ -13,6 +13,7 @@ export async function GET(req:Request){
  try{
   const now=new Date(),date=nyDate(now),minutes=nyMinutes(now);
   // Bounded research program: no new cohorts after the agreed review date.
+  if(date>"2027-01-21")return NextResponse.json({status:"program_closed"});
   const settled=await settleNewsSnapshots();
   const capture=date<="2027-01-14"&&minutes>=450&&minutes<540?await captureNewsSnapshot():{status:"outside capture window"};
   return NextResponse.json({status:"ok",settled,capture});
