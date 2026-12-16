@@ -1,0 +1,61 @@
+{
+  "protocol": "benji-tree-benchmark-v1",
+  "datasetHash": "92c26f6b5be9295160810387841cbd954f5ba9a61ed9c45f507b6b0999426e70",
+  "trainRows": 1400,
+  "validationRows": 740,
+  "versions": {
+    "python": "3.14.4",
+    "lightgbm": "4.6.0",
+    "xgboost": "3.4.1",
+    "numpy": "2.5.5",
+    "sklearn": "1.10.0"
+  },
+  "metrics": {
+    "momentum": {
+      "grossBpsPerPair": 0.6767217609343549,
+      "pairs": 148,
+      "returnPctByCost": {
+        "0": 0.9947306048234683,
+        "10": -24.902238997005956,
+        "25": -51.90110114612834
+      }
+    },
+    "ridge": {
+      "grossBpsPerPair": 1.7701705440795077,
+      "pairs": 148,
+      "returnPctByCost": {
+        "0": 2.638231712573358,
+        "10": -23.67743294121062,
+        "25": -51.1139968236122
+      }
+    },
+    "lightgbm": {
+      "grossBpsPerPair": -0.8554387250822768,
+      "pairs": 148,
+      "returnPctByCost": {
+        "0": -1.2669435725512712,
+        "10": -26.587268864065607,
+        "25": -52.98351387471064
+      }
+    },
+    "xgboost": {
+      "grossBpsPerPair": 0.03668430309137636,
+      "pairs": 148,
+      "returnPctByCost": {
+        "0": 0.046107282865093246,
+        "10": -25.608731709320264,
+        "25": -52.354674337087026
+      }
+    }
+  },
+  "classification": "exploratory",
+  "promotionAllowed": false,
+  "holdoutRead": false,
+  "aiCostUsd": 0,
+  "limitations": [
+    "Same already-observed 37-session validation window",
+    "Fixed ETF universe; hypothetical short and 10/25bps each side",
+    "Not the original AlphaAgent or RD-Agent experiment",
+    "No claim of statistically significant incremental prediction; no candidate economically eligible"
+  ]
+}
