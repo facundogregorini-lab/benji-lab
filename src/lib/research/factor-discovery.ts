@@ -14,10 +14,10 @@ export const specId=(s:Spec)=>digest(canonical(s));
 export const FIRST:Proposal={spec:canonical({features:["momentum","last15","volatility","range","relativeVolume","closeLocation"],model:"ridge",horizon:60,thresholdBps:0}),reason:"Referencia multifactorial: Ridge con seis señales causales y control momentum.",reject:"Rechazar si no mejora el retorno neto y el exceso pareado con costos base y estrés."};
 type Row={symbol:string;x:Record<Feature,number>;y:number};
 type Group={day:number;rows:Row[]};
-function groups(d:Dataset,horizon:60|120):Group[]{
- if(d.sessions.length!==107||d.sessions[0].date!=="2026-06-01"||d.sessions.at(-1)?.date!=="2026-10-30"||digest({sessions:d.sessions,panel:d.panel})!==d.hash)throw Error("Frozen archive invalid");
+function groups(d:Dataset,horizon:60|120,independent=false):Group[]{
+ if(d.sessions.length!==(independent?137:107)||d.sessions[0].date!=="2026-06-01"||d.sessions[106]?.date!=="2026-10-30"||d.sessions.at(-1)?.date!==(independent?"2026-12-14":"2026-10-30")||digest({sessions:d.sessions,panel:d.panel})!==d.hash)throw Error("Frozen archive invalid");
  const g:Group[]=[];const hold=horizon/15;
- for(let day=0;day<107;day++){
+ for(let day=0;day<d.sessions.length;day++){
   const len=d.panel.SPY[day].length;
   for(let i=3;i+3+hold<len;i+=hold){
    const rows=SYMBOLS.map(symbol=>{
@@ -47,15 +47,15 @@ function fit(rows:Row[],s:Spec){
  const coeff=m.map(row=>row[n]);return (r:Row)=>ym+x(r).reduce((a,v,i)=>a+v*coeff[i],0);
 }
 function stats(rs:number[]){let nav=1,peak=1,dd=0;for(const r of rs){nav*=1+r;peak=Math.max(peak,nav);dd=Math.max(dd,1-nav/peak);}return {returnPct:100*(nav-1),drawdownPct:100*dd};}
-export function evaluateFactors(d:Dataset,raw:Spec){
- const s=canonical(raw),g=groups(d,s.horizon),train=g.filter(x=>x.day<70).flatMap(x=>x.rows),test=g.filter(x=>x.day>=70),predict=fit(train,s);
- const cash=()=>Array<number>(37).fill(1),gross=cash(),net=cash(),stress=cash(),control=cash(),controlStress=cash(),allMomentum=cash(),ics:number[]=[];let trades=0,grossSum=0;
+function evaluateFrozen(d:Dataset,raw:Spec,independent:boolean){
+ const cutoff=independent?107:70,nSessions=independent?30:37,s=canonical(raw),g=groups(d,s.horizon,independent),train=g.filter(x=>x.day<cutoff).flatMap(x=>x.rows),test=g.filter(x=>x.day>=cutoff),predict=fit(train,s);
+ const cash=()=>Array<number>(nSessions).fill(1),gross=cash(),net=cash(),stress=cash(),control=cash(),controlStress=cash(),allMomentum=cash(),ics:number[]=[];let trades=0,grossSum=0;
  for(const {day,rows} of test){
   const scored=rows.map(r=>({...r,p:predict(r)})).sort((a,b)=>b.p-a.p||a.symbol.localeCompare(b.symbol));
   const baseline=[...rows].sort((a,b)=>b.x.momentum-a.x.momentum||a.symbol.localeCompare(b.symbol));
   const actual=[...scored].sort((a,b)=>b.y-a.y||a.symbol.localeCompare(b.symbol)),rank=(a:typeof scored,key:"p"|"y",v:number)=>mean(a.map((r,i)=>r[key]===v?i:-1).filter(i=>i>=0));
   const rr=scored.map(r=>rank(scored,"p",r.p)),yy=scored.map(r=>rank(actual,"y",r.y)),rm=mean(rr),ym=mean(yy),den=Math.sqrt(rr.reduce((s,x,i)=>s+(x-rm)**2,0)*yy.reduce((s,x,i)=>s+(x-ym)**2,0));if(den>0)ics.push(rr.reduce((s,x,i)=>s+(x-rm)*(yy[i]-ym),0)/den);
-  const l=scored[0],sh=scored.at(-1)!,cl=baseline[0],cs=baseline.at(-1)!,i=day-70;
+  const l=scored[0],sh=scored.at(-1)!,cl=baseline[0],cs=baseline.at(-1)!,i=day-cutoff;
   const cost=(a:Row,b:Row,bps:number)=>bps/10000*(2+.5*(a.y+b.y));
   const cg=.5*(cl.y-cs.y);allMomentum[i]*=1+cg-cost(cl,cs,10);
   if((l.p-sh.p)*10000<s.thresholdBps||l.p===sh.p)continue;
@@ -63,8 +63,10 @@ export function evaluateFactors(d:Dataset,raw:Spec){
  }
  const delta=net.map((v,i)=>v-control[i]),testStat=outperformanceTest(delta),n=stats(net.map(v=>v-1)),c=stats(control.map(v=>v-1)),st=stats(stress.map(v=>v-1)),cs=stats(controlStress.map(v=>v-1));
  const passes=trades>=Math.ceil(test.length/2)&&n.returnPct>0&&st.returnPct>0&&n.returnPct>c.returnPct&&st.returnPct>cs.returnPct;
- return {protocol:FACTOR_PROTOCOL,datasetHash:d.hash,spec:s,trainRows:train.length,validationSessions:37,eligible:test.length,trades,rankIC:ics.length?mean(ics):null,grossBpsPerPair:trades?grossSum/trades*10000:null,gross:stats(gross.map(v=>v-1)),net:n,stress:st,matchedMomentum:c,matchedMomentumStress:cs,alwaysMomentum:stats(allMomentum.map(v=>v-1)),meanDailyExcess:testStat.meanDailyExcess,pExploratory:testStat.pValue,passesExploratoryGate:passes,promotionAllowed:false,classification:"exploratory",aiCostUsd:0,limitations:["Validación reutilizada; no confirmatoria. Holdout intacto.","Ranking long/short hipotético con 16 min de latencia, costos 10/25 bps por lado, sin disponibilidad de préstamo.","Modelos nativos Ridge y stumps, no réplica AlphaAgent ni RD-Agent."]};
+ return {protocol:FACTOR_PROTOCOL,datasetHash:d.hash,spec:s,trainRows:train.length,validationSessions:nSessions,eligible:test.length,trades,rankIC:ics.length?mean(ics):null,grossBpsPerPair:trades?grossSum/trades*10000:null,gross:stats(gross.map(v=>v-1)),net:n,stress:st,matchedMomentum:c,matchedMomentumStress:cs,alwaysMomentum:stats(allMomentum.map(v=>v-1)),meanDailyExcess:testStat.meanDailyExcess,pExploratory:testStat.pValue,passesExploratoryGate:passes,promotionAllowed:false,classification:independent?"one_shot_historical_holdout":"exploratory",aiCostUsd:0,limitations:[independent?"Muestra histórica reservada de 30 sesiones; inferencia insuficiente para promoción. No equivale a evidencia prospectiva.":"Validación reutilizada; no confirmatoria. Holdout intacto.","Ranking long/short hipotético con 16 min de latencia, costos 10/25 bps por lado, sin disponibilidad de préstamo.","Modelos nativos Ridge y stumps, no réplica AlphaAgent ni RD-Agent."]};
 }
+export function evaluateFactors(d:Dataset,raw:Spec){return evaluateFrozen(d,raw,false);}
+export function evaluateIndependentFactors(d:Dataset,raw:Spec){return evaluateFrozen(d,raw,true);}
 export type Result=ReturnType<typeof evaluateFactors>;
 export function candidates(s:Spec,seen:Spec[]):Spec[]{
  const used=new Set(seen.map(specId)),out:Spec[]=[];
