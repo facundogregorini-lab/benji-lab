@@ -21,7 +21,7 @@ const names:Record<string,string>={ed_statistical:"Ed · modelo estadístico",jo
 export default async function TrainingPage(){
  await requireBetaOwner();
 
- const comparisons=await loadTrainingComparisons();
+ const comparisons=await loadTrainingComparisons().catch(e=>{console.error('training:comparisons',e instanceof Error?e.name:'unknown');return []});
  const [s]=await sql()<{enabled:boolean;initial_ai_budget_usd:number;monthly_ai_budget_usd:number}[]>`select enabled,initial_ai_budget_usd,monthly_ai_budget_usd from training_settings where id`;
  const runs=await sql()<Run[]>`select id,kind,protocol,data_cutoff::text,status,result-'daily'-'points'-'rebalances'-'coverageAudit'-'settlementAudit'-'partitions' as result,error,ai_cost_usd::float8 from training_runs order by data_cutoff desc,started_at desc limit 20`;
  const [cost]=await sql()<{total:number}[]>`select (coalesce((select sum(ai_cost_usd) from training_runs),0)+coalesce((select sum(coalesce(actual_cost_usd,reserved_usd)) from training_ai_reviews),0))::float8 as total`;
