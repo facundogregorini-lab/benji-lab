@@ -2,7 +2,7 @@ import {newsResearchState} from "@/lib/research/news-pit";
 import {independentState} from "@/lib/research/factor-independent";
 import {factorState} from "@/lib/research/factor-discovery-lab";
 import {IndependentControl} from "./independent-control";
-import benchmark from "../../../../../../docs/experiments/tree-benchmark-v1.json";
+import benchmark from "../../../../docs/experiments/tree-benchmark-v1.json";
 const fmt=(n:number|null)=>n==null?"—":n.toFixed(2)+"%";
 export async function CompletionPanel(){
  const [news,ind,factor]=await Promise.all([newsResearchState().catch(()=>null),independentState().catch(()=>null),factorState().catch(()=>null)]);
