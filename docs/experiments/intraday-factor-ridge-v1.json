@@ -1,0 +1,100 @@
+{
+  "protocol": "benji-intraday-factor-ridge-v1",
+  "datasetHash": "92c26f6b5be9295160810387841cbd954f5ba9a61ed9c45f507b6b0999426e70",
+  "trainSessions": 70,
+  "validationSessions": 37,
+  "trainRows": 1400,
+  "validationPairs": 148,
+  "features": [
+    "hour momentum",
+    "last 15m momentum",
+    "intrahour volatility",
+    "mean candle range",
+    "relative volume",
+    "close location"
+  ],
+  "metrics": {
+    "momentum": {
+      "meanRankIC": 0.018918918918918913,
+      "rankICSamples": 148,
+      "grossBpsPerPair": 0.6767217609343549,
+      "positiveGrossPairs": 0.49324324324324326,
+      "cost0": {
+        "returnPct": 0.9947306048234683,
+        "drawdownPct": 0.7462859715588799
+      },
+      "cost10": {
+        "returnPct": -24.902238997005956,
+        "drawdownPct": 24.902238997005956
+      },
+      "cost25": {
+        "returnPct": -51.90110114612834,
+        "drawdownPct": 51.90110114612834
+      }
+    },
+    "ridgeMomentum": {
+      "meanRankIC": 0.018918918918918913,
+      "rankICSamples": 148,
+      "grossBpsPerPair": 0.6767217609343549,
+      "positiveGrossPairs": 0.49324324324324326,
+      "cost0": {
+        "returnPct": 0.9947306048234683,
+        "drawdownPct": 0.7462859715588799
+      },
+      "cost10": {
+        "returnPct": -24.902238997005956,
+        "drawdownPct": 24.902238997005956
+      },
+      "cost25": {
+        "returnPct": -51.90110114612834,
+        "drawdownPct": 51.90110114612834
+      }
+    },
+    "ridgeMultiFactor": {
+      "meanRankIC": 0.017567567567567565,
+      "rankICSamples": 148,
+      "grossBpsPerPair": 1.770170544079508,
+      "positiveGrossPairs": 0.5337837837837838,
+      "cost0": {
+        "returnPct": 2.638231712573358,
+        "drawdownPct": 0.8900794626397923
+      },
+      "cost10": {
+        "returnPct": -23.67743294121062,
+        "drawdownPct": 23.67743294121062
+      },
+      "cost25": {
+        "returnPct": -51.1139968236122,
+        "drawdownPct": 51.1139968236122
+      }
+    },
+    "fixedControl": {
+      "meanRankIC": -0.02702702702702702,
+      "rankICSamples": 148,
+      "grossBpsPerPair": -0.9161435518271169,
+      "positiveGrossPairs": 0.5067567567567568,
+      "cost0": {
+        "returnPct": -1.3558492103042052,
+        "drawdownPct": 2.512247861291428
+      },
+      "cost10": {
+        "returnPct": -26.65340503303718,
+        "drawdownPct": 26.65340503303718
+      },
+      "cost25": {
+        "returnPct": -53.0258996260917,
+        "drawdownPct": 53.0258996260917
+      }
+    }
+  },
+  "classification": "exploratory",
+  "aiCostUsd": 0,
+  "promotionAllowed": false,
+  "limitations": [
+    "Same observed validation window as John; no independent confirmation.",
+    "Cross-sectional rank strategy uses different construction than John, compare only within this table.",
+    "Fixed ETF universe, no borrow verification, hypothetical fills with 16-minute lag, daily closing drawdown.",
+    "No LLM-generated factor or academic reproduction."
+  ],
+  "codeCommit": "54aa8e8dfc91fa0def20a69629014d2c0ed86785"
+}
