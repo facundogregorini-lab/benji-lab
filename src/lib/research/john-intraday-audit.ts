@@ -60,7 +60,7 @@ export async function runJohnAudit(trigger:"manual"|"auto"|"baseline-preview"|"r
   stage="ledger lookup";
   const [existing]=await sql()<{status:string;review:unknown;actual:number|null}[]>`select status,review,actual_cost_usd::float8 actual from training_ai_reviews where protocol=${protocol} and model=${model} and evidence_hash=${evidenceHash}`;
   if(existing){if(existing.status==="completed"&&existing.actual!==null){const e=existing.review as {johnReview:unknown};return await complete(shape.parse(e.johnReview),existing.actual);}return await finish("failed","Prior model submission exists; no automatic retry");}
-  const format={type:"json_schema" as const,name:"john_intraday_review",schema,strict:true},maxOutput=recovery?12000:4000,p={model,input:8,cachedInput:.4,cacheWrite:10,output:40,source:"OpenAI GPT-6.3 Astra model docs 2026-12-15; standard short context"};
+  const format={type:"json_schema" as const,name:"john_intraday_review",schema,strict:true},maxOutput=12000,p={model,input:8,cachedInput:.4,cacheWrite:10,output:40,source:"OpenAI GPT-6.3 Astra model docs 2026-12-15; standard short context"};
   stage="input token count";
   const count=await client.responses.inputTokens.count({model,instructions,input,text:{format}}),reserve=worstCaseCallCost(count.input_tokens,maxOutput,p);
   if(count.input_tokens>15000||!Number.isFinite(reserve)||reserve<=0||reserve>cap-priorReserve)return await finish("blocked","Astra preflight exceeds USD 0.75 per review");
