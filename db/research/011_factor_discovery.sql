@@ -1,0 +1,5 @@
+begin;
+create table if not exists research.factor_discovery_settings(singleton boolean primary key default true check(singleton),automatic boolean not null default false,interval_hours integer not null default 24 check(interval_hours in (24,48,168)),last_attempt timestamptz);
+insert into research.factor_discovery_settings(singleton) values(true) on conflict do nothing;
+create table if not exists research.factor_discovery_runs(generation integer primary key check(generation between 1 and 12),spec_id text unique not null,proposal jsonb not null,status text not null check(status in ('running','completed','failed')),result jsonb,error text,audit_status text not null default 'pending' check(audit_status in ('pending','running','completed','blocked','failed')),audit jsonb,next_proposal jsonb,audit_error text,started_at timestamptz not null default now(),finished_at timestamptz);
+commit;
