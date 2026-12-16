@@ -60,6 +60,10 @@
     {
       "path": "/api/cron/john-lab",
       "schedule": "45 23 * * *"
+    },
+    {
+      "path": "/api/cron/factor-lab",
+      "schedule": "15 0 * * *"
     }
   ]
 }
