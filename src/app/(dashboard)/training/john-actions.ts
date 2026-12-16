@@ -13,5 +13,5 @@ export async function johnAction(_state:{message:string;ok:boolean},fd:FormData)
   else if(action==="audit")result=await runJohnAudit("manual");
   else throw Error("Invalid action");
   revalidatePath("/training");return {message:result.status==="completed"?"Revisión completada.":("reason" in result?String(result.reason):"Sin cambios."),ok:result.status==="completed"};
- }catch{return {message:"No se pudo completar. Revisá el estado y los límites del laboratorio.",ok:false};}
+ }catch(e){console.error("john:action",e instanceof Error?e.name:"unknown");return {message:"No se pudo completar. Revisá el estado y los límites del laboratorio.",ok:false};}
 }
