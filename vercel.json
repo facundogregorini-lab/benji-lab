@@ -64,6 +64,14 @@
     {
       "path": "/api/cron/factor-lab",
       "schedule": "15 0 * * *"
+    },
+    {
+      "path": "/api/cron/news-pit",
+      "schedule": "0 13 * * 1-5"
+    },
+    {
+      "path": "/api/cron/news-pit",
+      "schedule": "30 22 * * 1-5"
     }
   ]
 }
