@@ -51,7 +51,7 @@ export async function setJohnCadence(automatic:boolean,hours:number){
  const db=await researchSql();
  await db`update research.john_intraday_settings set automatic=${automatic},interval_hours=${hours},updated_at=now() where singleton`;
 }
-export async function runJohnIteration(trigger:"manual"|"auto"|"baseline-preview"="manual"){
+export async function runJohnIteration(trigger:"manual"|"auto"|"baseline-preview"="manual",expectedGeneration?:number){
  if(trigger==="baseline-preview"&&process.env.VERCEL_ENV!=="preview")return {status:"blocked",reason:"Preview only"};
  await requireJohnResearchQuota();
  const db=await researchSql();
@@ -62,7 +62,8 @@ export async function runJohnIteration(trigger:"manual"|"auto"|"baseline-preview
   const runs=await tx<Run[]>`select generation,spec_id,proposal,status,result,audit_status,next_proposal from research.john_intraday_runs order by generation desc`;
   if(runs.some(x=>x.status==="running"||x.audit_status==="running"))return null;
   const previous=runs[0];
-  if(previous?.status==="failed"&&previous.audit_status==="pending"&&trigger!=="auto"&&(trigger!=="baseline-preview"||previous.generation===1)){
+  if(expectedGeneration!==undefined&&(previous?.generation??0)+1!==expectedGeneration)return null;
+  if(expectedGeneration===undefined&&previous?.status==="failed"&&previous.audit_status==="pending"&&trigger!=="auto"&&(trigger!=="baseline-preview"||previous.generation===1)){
    const [retry]=await tx<{generation:number}[]>`update research.john_intraday_runs set attempts=attempts||jsonb_build_array(jsonb_build_object('status',status,'error',error,'started_at',started_at,'finished_at',finished_at)),status='running',error=null,started_at=now(),finished_at=null where generation=${previous.generation} and jsonb_array_length(attempts)<2 returning generation`;
    if(!retry)return null;
    await tx`update research.john_intraday_settings set last_attempt=now() where singleton`;
