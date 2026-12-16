@@ -1,0 +1,2 @@
+"use client";
+export default function ErrorPage({reset}:{reset:()=>void}){return <section className="rounded-lg border border-border p-4 space-y-3"><h2 className="font-semibold">Informes históricos no disponibles</h2><p className="text-sm text-muted">El laboratorio principal sigue disponible. No se modificaron datos.</p><button onClick={reset} className="rounded-lg border border-border p-2 text-sm">Reintentar</button> <a href="/training" className="text-accent text-sm">Volver al laboratorio</a></section>}
