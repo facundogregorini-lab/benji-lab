@@ -9,7 +9,7 @@ export async function johnAction(_state:{message:string;ok:boolean},fd:FormData)
  try{
   const action=fd.get("action");let result;
   if(action==="cadence"){await setJohnCadence(fd.get("automatic")==="on",Number(fd.get("hours")));revalidatePath("/training");return {message:"Frecuencia guardada.",ok:true};}
-  if(action==="run"){result=await runJohnIteration("manual");if(result.status==="completed") {const audit=await runJohnAudit("manual");revalidatePath("/training");return {message:audit.status==="completed"?"Backtest y auditoría completados.":"Backtest completado; revisión pendiente o bloqueada.",ok:true};}}
+  if(action==="run"){const expected=Number(fd.get("expectedGeneration"));if(!Number.isInteger(expected)||expected<1||expected>36)throw Error("Invalid generation");result=await runJohnIteration("manual",expected);if(result.status==="completed") {const audit=await runJohnAudit("manual");revalidatePath("/training");return {message:audit.status==="completed"?"Backtest y auditoría completados.":"Backtest completado; revisión pendiente o bloqueada.",ok:true};}}
   else if(action==="audit")result=await runJohnAudit("manual");
   else throw Error("Invalid action");
   revalidatePath("/training");return {message:result.status==="completed"?"Revisión completada.":("reason" in result?String(result.reason):"Sin cambios."),ok:result.status==="completed"};
