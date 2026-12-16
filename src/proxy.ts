@@ -19,7 +19,7 @@ const googleProxy=googleAuth(async request=>{
 });
 export async function proxy(request:NextRequest){
  const path=request.nextUrl.pathname;
- if(process.env.VERCEL_ENV==="preview"&&["/api/research/preview-health","/api/research/news-pit-preview"].includes(path))return NextResponse.next();
+ if(process.env.VERCEL_ENV==="preview"&&path==="/api/research/preview-health")return NextResponse.next();
  if(path.startsWith("/api/auth/"))return NextResponse.next();
  if(googleEnabled()&&request.nextUrl.origin===ADMIN_AUTH_ORIGIN){
   try{return await googleProxy(request,{params:Promise.resolve({})});}
