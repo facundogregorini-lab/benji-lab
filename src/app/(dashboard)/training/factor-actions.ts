@@ -9,8 +9,8 @@ export async function factorAction(_state:{message:string;ok:boolean},fd:FormDat
  try{
   const a=fd.get("action");
   if(a==="cadence"){await factorCadence(fd.get("automatic")==="on",Number(fd.get("hours")));revalidatePath("/training");return {message:"Frecuencia guardada.",ok:true}}
-  if(a==="run"){const n=Number(fd.get("generation"));if(!Number.isInteger(n)||n<1||n>12)throw Error("Invalid generation");const r=await factorIteration("manual",n);revalidatePath("/training");return {message:r.status==="completed"?"Backtest guardado. Revisalo con Astra.":r.reason??"Sin cambios.",ok:r.status==="completed"}}
-  if(a==="audit"){const r=await factorAudit("manual");revalidatePath("/training");return {message:r.status==="completed"?"Auditoría guardada.":r.reason??"Sin cambios.",ok:r.status==="completed"}}
+  if(a==="run"){const n=Number(fd.get("generation"));if(!Number.isInteger(n)||n<1||n>12)throw Error("Invalid generation");const r=await factorIteration("manual",n);revalidatePath("/training");return {message:r.status==="completed"?"Backtest guardado. Revisalo con Astra.":("reason" in r?r.reason:"Sin cambios."),ok:r.status==="completed"}}
+  if(a==="audit"){const r=await factorAudit("manual");revalidatePath("/training");return {message:r.status==="completed"?"Auditoría guardada.":("reason" in r?r.reason:"Sin cambios."),ok:r.status==="completed"}}
   throw Error("Invalid action");
  }catch(e){console.error("factor:action",e instanceof Error?e.name:"unknown");return {message:"No se pudo completar: revisá la conexión o el presupuesto.",ok:false}}
 }
