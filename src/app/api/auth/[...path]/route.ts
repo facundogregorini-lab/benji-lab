@@ -9,4 +9,9 @@ export async function GET(request:NextRequest){
  if(!googleEnabled()||u.origin!==ADMIN_AUTH_ORIGIN||!allowedGoogleAuthRoute("GET",u.pathname))return unavailable();
  return googleHandlers.GET(request);
 }
-export async function POST(){return unavailable();}
+export async function POST(request:NextRequest){
+ const u=new URL(request.url);
+ if(!googleEnabled()||u.origin!==ADMIN_AUTH_ORIGIN||request.headers.get("origin")!==ADMIN_AUTH_ORIGIN||!allowedGoogleAuthRoute("POST",u.pathname))return unavailable();
+ // Auth.js validates its own CSRF token before initiating OAuth.
+ return googleHandlers.POST(request);
+}

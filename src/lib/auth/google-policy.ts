@@ -17,5 +17,6 @@ export function verifiedTokenEmail(token:Record<string,unknown>,allowed:string[]
  return allowed.includes(email)?email:null;
 }
 export function allowedGoogleAuthRoute(method:string,path:string){
- return method==="GET"&&["/api/auth/callback/google","/api/auth/session","/api/auth/error"].includes(path);
+ return (method==="GET"&&["/api/auth/callback/google","/api/auth/session","/api/auth/error","/api/auth/csrf","/api/auth/providers"].includes(path))||
+  (method==="POST"&&path==="/api/auth/signin/google");
 }

@@ -17,7 +17,14 @@ const config=NextAuth({
  providers:[Google({clientId:process.env.AUTH_GOOGLE_ID,clientSecret:process.env.AUTH_GOOGLE_SECRET,checks:["pkce","state","nonce"],authorization:{params:{scope:"openid email profile"}}})],
  secret:process.env.AUTH_SECRET,
  trustHost:true,
+ basePath:"/api/auth",
  useSecureCookies:true,
+ // Fresh, host-only OAuth transaction cookies; existing sessions are untouched.
+ cookies:{
+  state:{name:"__Host-benji-oauth-state-v2",options:{httpOnly:true,sameSite:"lax",path:"/",secure:true,maxAge:900}},
+  pkceCodeVerifier:{name:"__Host-benji-oauth-pkce-v2",options:{httpOnly:true,sameSite:"lax",path:"/",secure:true,maxAge:900}},
+  nonce:{name:"__Host-benji-oauth-nonce-v2",options:{httpOnly:true,sameSite:"lax",path:"/",secure:true,maxAge:900}},
+ },
  session:{strategy:"jwt",maxAge:SESSION_MAX_AGE},
  jwt:{maxAge:SESSION_MAX_AGE},
  pages:{signIn:"/login",error:"/login"},

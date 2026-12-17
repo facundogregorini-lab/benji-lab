@@ -23,9 +23,14 @@ describe("Google-only admin login",()=>{
   expect(googleAuthConfigured({...env,AUTH_URL:"https://wrong.example"})).toBe(false);
   expect(SESSION_MAX_AGE).toBe(2592000);
  });
- it("exposes callback and own session, not signup or OTP",()=>{
+ it("exposes only the Google HTTP sign-in, callback, CSRF, providers and own session",()=>{
   expect(allowedGoogleAuthRoute("GET","/api/auth/callback/google")).toBe(true);
   expect(allowedGoogleAuthRoute("GET","/api/auth/session")).toBe(true);
-  for(const path of ["/api/auth/sign-up/email","/api/auth/sign-in/social","/api/auth/callback/github","/api/auth/signin/google","/api/auth/signout","/api/auth/admin/create-user"])expect(allowedGoogleAuthRoute("POST",path)||allowedGoogleAuthRoute("GET",path)).toBe(false);
+  expect(allowedGoogleAuthRoute("GET","/api/auth/csrf")).toBe(true);
+  expect(allowedGoogleAuthRoute("GET","/api/auth/providers")).toBe(true);
+  expect(allowedGoogleAuthRoute("POST","/api/auth/signin/google")).toBe(true);
+  expect(allowedGoogleAuthRoute("GET","/api/auth/signin/google")).toBe(false);
+  expect(allowedGoogleAuthRoute("POST","/api/auth/callback/google")).toBe(false);
+  for(const path of ["/api/auth/sign-up/email","/api/auth/sign-in/social","/api/auth/callback/github","/api/auth/signin/github","/api/auth/signout","/api/auth/admin/create-user"])expect(allowedGoogleAuthRoute("POST",path)||allowedGoogleAuthRoute("GET",path)).toBe(false);
  });
 });

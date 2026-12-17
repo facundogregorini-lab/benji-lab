@@ -1,7 +1,6 @@
 "use server";
 import {redirect} from "next/navigation";
-import {AuthError} from "next-auth";
-import {googleEnabled,googleSignIn,googleSignOut,googleSessionEmail} from "@/lib/auth/google";
+import {googleEnabled,googleSignOut,googleSessionEmail} from "@/lib/auth/google";
 import {neonAuth} from "@/lib/auth/server";
 import {adminEmails,flags} from "@/lib/env";
 import {approvedGuest,betaThrottle,betaIp,validEmail} from "@/lib/auth/beta";
@@ -47,11 +46,6 @@ export async function requestBetaAccess(fd:FormData){
   }
  }catch{/* fail closed */}
  redirect(ok?"/request-access?request=received":"/request-access?error=request");
-}
-export async function startGoogleSignIn(){
- if(!googleEnabled())redirect("/login?error=config");
- try{await googleSignIn("google",{redirectTo:"/dashboard"});}
- catch(e){if(e instanceof AuthError)redirect("/login?error=callback");throw e;}
 }
 export async function signOut(){
  if(googleEnabled()&&await googleSessionEmail())await googleSignOut({redirect:false});

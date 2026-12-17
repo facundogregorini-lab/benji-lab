@@ -25,7 +25,7 @@ async function signedInDestination(){
   return {destination:await approvedGuest(email)?"/beta":null,unavailable:false};
  }catch{return {destination:null,unavailable:true};}
 }
-const ERRORS:Record<string,string>={AccessDenied:"Esta cuenta de Google no está autorizada para administrar Benji.",Configuration:"No se pudo completar el acceso con Google. Usá el código por correo.",OAuthCallbackError:"No se pudo completar el ingreso con Google. Volvé a intentarlo.",config:"El acceso privado todavía no está configurado.",forbidden:"Esta cuenta no tiene acceso. Usá tu cuenta autorizada.",callback:"No se pudo completar el ingreso. Volvé a intentarlo.",otp:"El código no es válido o expiró.",unavailable:"El servicio de autenticación o la base de datos no están disponibles. Tu cuenta no perdió sus permisos."};
+const ERRORS:Record<string,string>={AccessDenied:"Esta cuenta de Google no está autorizada para administrar Benji.",Configuration:"No se pudo completar el acceso con Google. Volvé a intentarlo o usá el código por correo.",OAuthCallbackError:"No se pudo completar el ingreso con Google. Volvé a intentarlo.",config:"El acceso privado todavía no está configurado.",forbidden:"Esta cuenta no tiene acceso. Usá tu cuenta autorizada.",callback:"No se pudo completar el ingreso. Volvé a intentarlo.",otp:"El código no es válido o expiró.",unavailable:"El servicio de autenticación o la base de datos no están disponibles. Tu cuenta no perdió sus permisos."};
 export default async function LoginPage({searchParams}:PageProps<"/login">){
  const sp=await searchParams;
  if(sp.request==="received"||sp.error==="request")redirect(sp.request==="received"?"/request-access?request=received":"/request-access?error=request");
