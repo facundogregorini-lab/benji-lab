@@ -7,11 +7,11 @@ import { getConfig, getCurrentExperiment, getLatestUniverse, getParticipants, ai
 import { buildScreen, compactScreenRow, decisionHistory, marketContext, portfolioContext } from "@/lib/intelligence/context";
 import { selectCandidates } from "@/lib/intelligence/screen";
 import { PROMPT_VERSION, systemPrompt } from "@/lib/agent/prompt";
-import { reconcileAbandonedResponse, runInvestmentAgent, verifyModel } from "@/lib/agent/runner";
+import { reconcileAbandonedResponse, retrieveSettledResponse, runInvestmentAgent, verifyModel } from "@/lib/agent/runner";
 import { workflowJournal } from "@/lib/agent/workflow-journal";
 import {leanWireEnabled} from "@/lib/agent/lean-production-wire";
 import {RESEARCH_PLAN_JOURNAL_KEY,withinRetryWindow,type StoredResearchPlan} from "@/lib/agent/research-reuse";
-import {withAgentExecution,reserveAgentRequest,linkAgentReservation} from "@/lib/agent/budget-reservation";
+import {withAgentExecution,reserveAgentRequest,linkAgentReservation,releaseRejectedAgentReservation} from "@/lib/agent/budget-reservation";
 import type { ToolContext } from "@/lib/agent/tools";
 import { mockAnalysis } from "@/lib/agent/mock";
 import type { Analysis } from "@/lib/agent/schema";
@@ -193,7 +193,7 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
     existing=undefined;
   }
   if(existing?.status==="succeeded")return {skipped:"Ya existe un análisis válido para este día y tipo"};
-  if(existing?.status==="failed")return {runId:existing.id,ok:false,stopReason:"terminal_workflow_failure_no_automatic_resubmit"};
+  if(existing?.status==="failed")return {runId:existing.id,ok:false,terminal:true,stopReason:"terminal_workflow_failure_no_automatic_resubmit"};
   if(existing){
     if(existing.dry_run!==dryRun||existing.settings_version!==settingsVersion||existing.prompt_version!==PROMPT_VERSION)return {runId:existing.id,pending:true,stopReason:"workflow_configuration_changed_review_required"};
     remaining=Number(existing.agent_config.budget_at_start);
@@ -250,7 +250,17 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
     return await analyze(runId, exp.id, ai, config, settingsVersion, opts, { dryRun, isMock, useMockAgent, remaining, agentConfig, resumed:!!existing });
   } catch (e) {
     await logError("analysis", e, { runId });
-    await sql()`update agent_runs set status = 'failed', error = ${(e as Error).message.slice(0, 4000)}, finished_at = now() where id = ${runId} and status='running'`;
+    // One terminal write: the append-only database guard prohibits a later cost correction.
+    await sql()`update agent_runs set status='failed',error=${(e as Error).message.slice(0,4000)},finished_at=now(),
+      cost_usd=(select coalesce(sum(cost_usd),0) from ai_usage where run_id=${runId}),
+      input_tokens=(select coalesce(sum(input_tokens),0) from ai_usage where run_id=${runId}),
+      output_tokens=(select coalesce(sum(output_tokens),0) from ai_usage where run_id=${runId}),
+      cached_tokens=(select coalesce(sum(cached_tokens),0) from ai_usage where run_id=${runId}),
+      cache_write_tokens=(select coalesce(sum(cache_write_tokens),0) from ai_usage where run_id=${runId}),
+      reasoning_tokens=(select coalesce(sum(reasoning_tokens),0) from ai_usage where run_id=${runId}),
+      response_ids=ARRAY(select distinct x from unnest(coalesce(agent_runs.response_ids,ARRAY[]::text[]) || coalesce((select array_agg(response_id order by id) from ai_usage where run_id=${runId}),ARRAY[]::text[])) as x),
+      agent_config=agent_config || jsonb_build_object('workflow_pending',false)
+      where id=${runId} and status='running'`;
     throw e;
   }
 }
@@ -385,7 +395,8 @@ async function analyze(
         await linkAgentReservation(runId,step,id);
         await sql()`update agent_runs set agent_config=agent_config || ${sql().json({background_response_id:id} as never)}::jsonb where id=${runId} and status='running'`;
       },
-      beforePaidRequest:async(worstCaseCost,step)=>{
+      onRejected:async(step)=>releaseRejectedAgentReservation(runId,step),
+       beforePaidRequest:async(worstCaseCost,step)=>{
         const month=monthOf(nyDate());
         await reserveAgentRequest(runId,ai.id,step,month,worstCaseCost,async()=>{
           const latest=await getConfig(experimentId);
@@ -421,25 +432,24 @@ async function analyze(
     stopReason = r.stopReason;
   }
 
+  // Close the run and persist confirmed usage together. A closed row is intentionally immutable.
   const runUpdate = (status: string, error: string | null) => sql()`
-    update agent_runs set status = ${status}, model_resolved = ${modelResolved}, output = ${sql().json((rawOutput ?? null) as never)},
-      output_valid = ${analysis != null}, validation_errors = ${sql().json((validationErrors ?? null) as never)},
-      tool_calls = ${sql().json(toolCalls as never)}, response_ids = ${responseIds},
-      input_tokens = ${usage?.input_tokens ?? 0}, cached_tokens = ${usage?.cached_tokens ?? 0}, cache_write_tokens = ${usage?.cache_write_tokens ?? 0},
-      output_tokens = ${usage?.output_tokens ?? 0}, reasoning_tokens = ${usage?.reasoning_tokens ?? 0}, cost_usd = ${cost},
-      error = ${error}, finished_at = now()
-    where id = ${runId} and status='running'`;
-  const preserveChargedUsage=async()=>{
-    if(f.useMockAgent)return;
-    await sql()`update agent_runs set cost_usd=(select coalesce(sum(cost_usd),0) from ai_usage where run_id=${runId}),
-      input_tokens=(select coalesce(sum(input_tokens),0) from ai_usage where run_id=${runId}),
-      output_tokens=(select coalesce(sum(output_tokens),0) from ai_usage where run_id=${runId}),
-      cached_tokens=(select coalesce(sum(cached_tokens),0) from ai_usage where run_id=${runId}),
-      cache_write_tokens=(select coalesce(sum(cache_write_tokens),0) from ai_usage where run_id=${runId}),
-      reasoning_tokens=(select coalesce(sum(reasoning_tokens),0) from ai_usage where run_id=${runId}),
-      response_ids=ARRAY(select distinct x from unnest(coalesce(agent_runs.response_ids,ARRAY[]::text[]) || coalesce((select array_agg(response_id order by id) from ai_usage where run_id=${runId}),ARRAY[]::text[])) as x)
-      where id=${runId}`;
-  };
+    with accounted as (
+      select coalesce(sum(cost_usd),0) cost,coalesce(sum(input_tokens),0) input_count,
+        coalesce(sum(output_tokens),0) output_count,coalesce(sum(cached_tokens),0) cached,
+        coalesce(sum(cache_write_tokens),0) cache_write,coalesce(sum(reasoning_tokens),0) reasoning,
+        coalesce(array_agg(response_id order by id),ARRAY[]::text[]) ids
+      from ai_usage where run_id=${runId}
+    )
+    update agent_runs set status=${status},model_resolved=${modelResolved},output=${sql().json((rawOutput ?? null) as never)},
+      output_valid=${analysis != null},validation_errors=${sql().json((validationErrors ?? null) as never)},
+      tool_calls=${sql().json(toolCalls as never)},
+      response_ids=ARRAY(select distinct x from unnest(coalesce(agent_runs.response_ids,ARRAY[]::text[]) || ${responseIds}::text[] || accounted.ids) as x),
+      input_tokens=accounted.input_count,cached_tokens=accounted.cached,cache_write_tokens=accounted.cache_write,
+      output_tokens=accounted.output_count,reasoning_tokens=accounted.reasoning,cost_usd=accounted.cost,
+      agent_config=agent_config || jsonb_build_object('workflow_pending',false),
+      error=${error},finished_at=now()
+    from accounted where id=${runId} and status='running'`;
 
   if(!analysis&&stopReason.startsWith("background_pending:")){
     await sql()`update agent_runs set error=${stopReason},agent_config=agent_config || ${sql().json({workflow_pending:true} as never)}::jsonb where id=${runId} and status='running'`;
@@ -447,7 +457,7 @@ async function analyze(
   }
   if (!analysis) {
     await runUpdate("failed", `Análisis inválido o incompleto: ${stopReason}`);
-    await preserveChargedUsage();
+    console.error("[analysis.terminal]",{runId,participantId:ai.id,stopReason:stopReason.slice(0,400)});
     return { runId, ok: false, stopReason, validationErrors };
   }
 
@@ -584,8 +594,16 @@ export async function queueAnalysisRetry(runId:string,actor:string){
    if(running)throw Error("El agente tiene otra ejecución en curso");
    const [orders]=await sql()`select 1 from orders o where not o.is_mock and o.participant_id=${ai.id} and (o.status in ('pending','submitted','accepted','partially_filled') or exists(select 1 from decisions d where d.id=o.decision_id and d.run_id=${runId})) limit 1`;
    if(orders)throw Error("Hay órdenes que requieren conciliación; no se reintenta el análisis");
-   const [unsettled]=await sql()`select 1 from data_cache c where c.source='ai-budget-reservation-v1' and c.key like ${"budget:agent:"+runId+":%"} and not exists(select 1 from ai_usage u where u.run_id=${runId} and u.response_id=c.value->>'responseId') limit 1`;
-   if(unsettled)throw Error("Hay una solicitud de IA sin conciliar; no se duplica el consumo");
+   const unsettled=await sql()<{response_id:string|null}[]>`select c.value->>'responseId' response_id from data_cache c where c.source='ai-budget-reservation-v1' and c.key like ${"budget:agent:"+runId+":%"} and not exists(select 1 from ai_usage u where u.run_id=${runId} and u.response_id=c.value->>'responseId')`;
+   if(unsettled.some(row=>!row.response_id))throw Error("Hay una solicitud de IA sin identificador verificable; no se duplica el consumo");
+   // Only GET an accepted response; never reopen a terminal run or send a new generation before conciliating it.
+   const deadline=Date.now()+90_000;
+   for(const row of unsettled){
+     const settled=await retrieveSettledResponse(row.response_id!,deadline);
+     const p=pricingFor(settled.model),u=settled.usage,c=costUsd(u,p);
+     await sql()`insert into ai_usage (run_id,participant_id,model,response_id,input_tokens,cached_tokens,cache_write_tokens,output_tokens,reasoning_tokens,cost_usd,pricing)
+       values (${runId},${ai.id},${settled.model},${settled.id},${u.input_tokens},${u.cached_tokens},${u.cache_write_tokens},${u.output_tokens},${u.reasoning_tokens},${c},${sql().json(p as never)}) on conflict(response_id) do nothing`;
+   }
    const [prep]=await sql()<{status:string}[]> `select status from job_runs where job='prepare' and run_key=${today}`;
    if(prep?.status!=="succeeded")throw Error("La preparación de datos de hoy todavía no terminó");
    const cutoff=previousTradingDay(await calendarAround(today),today);

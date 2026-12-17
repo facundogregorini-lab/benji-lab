@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { failureCode, providerRequest } from "./reliability";
+import { failureCode, providerRequest, ProviderSubmissionError } from "./reliability";
 
 /** Persist exact wire inputs and accepted response IDs, not provider secrets or hidden reasoning. */
 export interface ExecutionJournal {
@@ -22,13 +22,14 @@ export function memoryJournal(): ExecutionJournal {
 export function ensureTime(deadline: number, step: string, reserveMs = 45_000) {
   if (Date.now() + reserveMs >= deadline) throw new WorkflowPending(step);
 }
-type ResponseRecord = { hash: string; state: "submitting" | "accepted"; id?: string };
+type ResponseRecord = { hash: string; state: "submitting" | "accepted" | "rejected"; id?: string; diagnostic?:string };
 type ResponseLike = { id: string; status?: string | null };
 type Operations<R extends ResponseLike> = {
   create: (timeout: number) => Promise<R>;
   retrieve: (id: string, timeout: number) => Promise<R>;
   beforeSubmit?: () => Promise<void>;
   onAccepted?: (id: string) => Promise<void>;
+  onRejected?: () => Promise<void>;
   sleep?: (ms: number) => Promise<void>;
 };
 /**
@@ -44,6 +45,7 @@ export async function durableResponse<R extends ResponseLike>(
   let record: ResponseRecord | null = stored ? JSON.parse(stored) as ResponseRecord : null;
   if (record && record.hash !== hash) throw new Error("workflow_request_changed:" + step);
   if (record?.state === "submitting") throw new UncertainSubmission(step);
+  if(record?.state==="rejected"){await ops.onRejected?.();throw new ProviderSubmissionError(step,{name:"ProviderRejected",status:400},record.diagnostic);}
   let response: R | undefined;
   if (!record) {
     ensureTime(deadline, step, 60_000);
@@ -54,7 +56,12 @@ export async function durableResponse<R extends ResponseLike>(
       response = await providerRequest("generation", Math.min(deadline, Date.now()+60_000), ops.create);
     } catch (error) {
       // Never repeat a possibly accepted POST. The original diagnostic is retained.
-      throw new Error("submission_failed:" + step + ":" + failureCode(error));
+      const failure=new ProviderSubmissionError(step,error);
+      if(failure.rejectedWithoutResponse){
+        await journal.put(key,JSON.stringify({hash,state:"rejected",diagnostic:failure.diagnostic}));
+        await ops.onRejected?.();
+      }
+      throw failure;
     }
     if (!response.id) throw new UncertainSubmission(step);
     record = {hash,state:"accepted",id:response.id};

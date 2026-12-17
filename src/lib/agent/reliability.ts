@@ -12,7 +12,20 @@ function metadata(error: unknown) {
 function safeCode(value: unknown) {
   return typeof value === "string" && /^[a-zA-Z0-9_.-]{1,100}$/.test(value) ? value : null;
 }
+/** Generated only from sanitized upstream metadata, never raw API error text. */
+export class ProviderSubmissionError extends Error {
+  readonly diagnostic:string;
+  readonly rejectedWithoutResponse:boolean;
+  constructor(step:string,error:unknown,recordedDiagnostic?:string){
+    const safeStep=/^[a-zA-Z0-9_.:-]{1,120}$/.test(step)?step:"unknown_step";
+    const diagnostic=recordedDiagnostic&&/^submission_failed:[a-zA-Z0-9_.:-]{1,350}$/.test(recordedDiagnostic)?recordedDiagnostic:"submission_failed:"+safeStep+":"+failureCode(error);
+    super(diagnostic);this.name="ProviderSubmissionError";this.diagnostic=diagnostic;
+    const status=metadata(error).status;
+    this.rejectedWithoutResponse=typeof status==="number"&&[400,401,402,403,404,422,429].includes(status);
+  }
+}
 export function failureCode(error: unknown): string {
+  if(error instanceof ProviderSubmissionError)return error.diagnostic;
   const e = metadata(error), cause = metadata(e.cause);
   const message = typeof e.message === "string" ? e.message : "";
   // Classify known failure types, without storing arbitrary provider text or secrets.

@@ -10,6 +10,7 @@ import { captureRalliesResearch, captureRalliesBenchmark } from "@/lib/intellige
 import { buildScreen } from "@/lib/intelligence/context";
 import { selectCandidates } from "@/lib/intelligence/screen";
 import { runAnalysis } from "@/lib/experiment/analysis";
+import { summarizeAgentOutcomes } from "@/lib/agent/execution-outcomes";
 import { ensureExperiment } from "@/lib/experiment/lifecycle";
 import { executePendingOrders, reconcile, syncDividends, syncOpenOrders } from "@/lib/execution/engine";
 import { generateMonthlyReport, recordSnapshots } from "@/lib/portfolio/snapshots";
@@ -44,8 +45,10 @@ async function withLock<T>(job: JobName, key: string, ctx: JobContext, fn: () =>
   const id = ins[0].id;
   try {
     const details = await fn();
-    const status = details && typeof details === "object" && ("skipped" in (details as object) || Object.values(details).some(v=>v&&typeof v==="object"&&"pending" in v)) ? "skipped" : "succeeded";
-    await sql()`update job_runs set status = ${status}, finished_at = now(), details = ${sql().json((details ?? null) as never)} where id = ${id}`;
+    const outcomes=job==="analyze"&&details&&typeof details==="object"?summarizeAgentOutcomes(details as Record<string,unknown>):null;
+    const status=outcomes?.failed?"failed":outcomes?.pending?"skipped":outcomes?.terminal?"failed":details&&typeof details==="object"&&("skipped" in details||Object.values(details).some(v=>v&&typeof v==="object"&&"pending" in v))?"skipped":"succeeded";
+    // Terminal polling is intentional, allowing an owner-queued retry to be resumed. It is not a fresh error.
+    await sql()`update job_runs set status=${status},finished_at=now(),details=${sql().json((details??null) as never)},error=${outcomes?.failed?"analysis_failed":outcomes?.terminal?"terminal_workflow_failure_no_automatic_resubmit":null} where id=${id}`;
     return details;
   } catch (e) {
     await logError(`job.${job}`, e, { key });
@@ -97,7 +100,7 @@ export async function runJob(job: JobName, ctx: JobContext) {
         const exp = await getCurrentExperiment();
         if (!exp || exp.status !== "active" || !exp.start_date || ctx.today < exp.start_date) return { skipped: "Experimento no activo o antes de la fecha de inicio" };
         const r=await runAnalysis({ runType: "daily", tradingDate: ctx.today, cutoffDate: cutoff, isScheduledRebalance: false, deadline:ctx.deadline });
-        if (Object.values(r).some(v => v && typeof v === "object" && ("error" in v || ("ok" in v && v.ok === false)))) throw new Error("El análisis no terminó correctamente; revisar auditoría del agente");
+        if(summarizeAgentOutcomes(r).failed)console.error("[job.analyze] new analysis failure",{key:ctx.today,agents:Object.entries(r).filter(([,v])=>summarizeAgentOutcomes({v}).failed).map(([slug])=>slug)});
         return r;
       });
     }

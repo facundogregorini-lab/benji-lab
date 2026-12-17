@@ -3,6 +3,7 @@ import {NextResponse} from "next/server";
 import {env,flags} from "@/lib/env";
 import {sql} from "@/lib/db";
 import {runAnalysis} from "@/lib/experiment/analysis";
+import {summarizeAgentOutcomes} from "@/lib/agent/execution-outcomes";
 import {getCurrentExperiment,getConfig,getParticipants} from "@/lib/data/repo";
 import {eligibleAgents,isInternalAgent} from "@/lib/experiment/agent-routing";
 import {nyDate,nyMinutes,parseHHMM} from "@/lib/calendar/time";
@@ -23,9 +24,8 @@ export async function GET(req:Request){
   const [prep]=await sql()<{status:string}[]>`select status from job_runs where job='prepare' and run_key=${today}`;if(prep?.status!=="succeeded")return NextResponse.json({skipped:"prepare pending"});
   const cutoff=previousTradingDay(await calendarAround(today),today);if(!cutoff)return NextResponse.json({skipped:"no previous session"});
   const result=await runAnalysis({runType:"daily",tradingDate:today,cutoffDate:cutoff,isScheduledRebalance:false,internalOnly:true,deadline:Date.now()+700000});
-  const pending=Object.values(result).some(v=>v&&typeof v==="object"&&"pending" in v);
-  const failed=Object.values(result).some(v=>v&&typeof v==="object"&&("error" in v||("ok" in v&&v.ok===false)));
-  if(failed)console.error("[hybrid.analysis] failed",JSON.stringify(result).slice(0,1500));
-  return NextResponse.json({ok:!failed&&!pending,pending,result},{status:failed?500:pending?202:200});
+  const {pending,failed,terminal}=summarizeAgentOutcomes(result);
+  if(failed)console.error("[hybrid.analysis] new failure",{agents:Object.entries(result).filter(([,v])=>summarizeAgentOutcomes({v}).failed).map(([slug])=>slug)});
+  return NextResponse.json({ok:!failed&&!pending&&!terminal,pending,terminal,result},{status:failed?500:pending?202:200});
  }catch(e){return NextResponse.json({ok:false,error:(e as Error).message},{status:500});}
 }

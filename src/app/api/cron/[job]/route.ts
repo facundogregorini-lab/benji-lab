@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { env } from "@/lib/env";
 import { runJob, todayNY, type JobName } from "@/lib/jobs/routines";
+import { summarizeAgentOutcomes } from "@/lib/agent/execution-outcomes";
 
 export const maxDuration = 800;
 export const dynamic = "force-dynamic";
@@ -29,7 +30,8 @@ export async function GET(req: Request, ctx: RouteContext<"/api/cron/[job]">) {
       trigger: "cron",
       deadline: started + (maxDuration - 20) * 1000,
     });
-    return NextResponse.json({ job, ok: true, ms: Date.now() - started, result });
+    const outcome=job==="analyze"&&result&&typeof result==="object"?summarizeAgentOutcomes(result as Record<string,unknown>):null;
+    return NextResponse.json({job,ok:!outcome?.failed&&!outcome?.terminal&&!outcome?.pending,ms:Date.now()-started,result,...(outcome??{})},{status:outcome?.failed?500:outcome?.pending?202:200});
   } catch (e) {
     return NextResponse.json({ job, ok: false, error: (e as Error).message }, { status: 500 });
   }

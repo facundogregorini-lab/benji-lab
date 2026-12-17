@@ -36,6 +36,7 @@ export interface RunnerParams {
   deadline?: number;
   journal?: ExecutionJournal;
   onAccepted?: (id: string, step: string) => Promise<void>;
+  onRejected?: (step:string) => Promise<void>;
   beforePaidRequest?: (worstCaseCost: number, step: string) => Promise<void>;
   onCheckpoint?: (progress: RunnerResult) => Promise<void>;
   onUsage?: (responseId: string, model: string, usage: Usage, cost: number) => Promise<void>;
@@ -85,6 +86,13 @@ function usageOf(r: OpenAI.Responses.Response): Usage {
   };
 }
 
+/** Read settled usage for an owner-requested retry without creating or cancelling a response. */
+export async function retrieveSettledResponse(id:string,deadline:number){
+  const response=await providerRequest("count",deadline,timeout=>openai().responses.retrieve(id,{},{timeout}));
+  if(response.id!==id||response.status==="queued"||response.status==="in_progress"||!hasReportedUsage(response.usage))throw Error("La respuesta previa aún no tiene consumo conciliado");
+  return {id:response.id,model:response.model,status:response.status,usage:usageOf(response)};
+}
+
 /** Resolve an abandoned response before another trading session, without creating a decision. */
 export async function reconcileAbandonedResponse(id:string,deadline:number){
   let response=await providerRequest("count",deadline,timeout=>openai().responses.retrieve(id,{},{timeout}));
@@ -104,6 +112,7 @@ async function generate(p:RunnerParams, journal:ExecutionJournal, step:string, p
     retrieve:(id,timeout)=>openai().responses.retrieve(id,{},{timeout}),
     beforeSubmit:()=>p.beforePaidRequest?.(worstCaseCost,step)??Promise.resolve(),
     onAccepted:id=>p.onAccepted?.(id,step)??Promise.resolve(),
+    onRejected:()=>p.onRejected?.(step)??Promise.resolve(),
   });
 }
 async function countInput(journal:ExecutionJournal, request:Parameters<OpenAI["responses"]["inputTokens"]["count"]>[0], deadline:number):Promise<number>{

@@ -32,3 +32,8 @@ export async function reserveAgentRequest(runId:string,participantId:string,step
 export async function linkAgentReservation(runId:string,step:string,responseId:string){
  await sql()`update data_cache set value=value||${sql().json({responseId})}::jsonb where key=${keyFor(runId,step)} and source='ai-budget-reservation-v1' and (value->>'responseId' is null or value->>'responseId'=${responseId})`;
 }
+
+/** Explicit HTTP rejection with no accepted response ID: retain the audit row, release only its unused reservation. */
+export async function releaseRejectedAgentReservation(runId:string,step:string){
+ await sql()`update data_cache set source='ai-budget-rejected-v1' where key=${keyFor(runId,step)} and source='ai-budget-reservation-v1' and value->>'responseId' is null`;
+}
