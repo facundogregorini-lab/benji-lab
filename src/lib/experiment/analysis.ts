@@ -182,9 +182,7 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   if (!hasVerifiedDecisorPricing(config.model,env().OPENAI_MODEL)) throw new Error("Modelo sin tarifas verificadas para este experimento");
   if (!config.agent_enabled && opts.runType !== "manual") return { skipped: "Agente suspendido en Settings" };
 
-  // Presupuesto mensual estricto.
-  const spent = await aiCostForMonth(monthOf(nyDate()));
-  let remaining = Math.min(config.budget.monthly_limit_usd - spent,profile ? profile.monthly_limit_usd-await aiCostForMonth(monthOf(nyDate()),ai.id):Infinity);
+  // Look up a terminal run before spending transfer on budget accounting.
   const existingRows=await sql()<{id:string;status:string;dry_run:boolean;settings_version:number;prompt_version:string;agent_config:Record<string,unknown>}[]>`
     select id,status,dry_run,settings_version,prompt_version,agent_config from agent_runs where participant_id=${ai.id} and trading_date=${opts.tradingDate} and run_type=${opts.runType} and agent_config->>'workflow_version'='2' and (status='running' or (${opts.runType!=="manual"} and status in ('failed','succeeded') and dry_run=${dryRun})) order by started_at desc limit 1`;
   let existing=existingRows.at(0);
@@ -194,6 +192,8 @@ export async function runAnalysisFor(ai: Participant, opts: AnalysisOptions) {
   }
   if(existing?.status==="succeeded")return {skipped:"Ya existe un análisis válido para este día y tipo"};
   if(existing?.status==="failed")return {runId:existing.id,ok:false,terminal:true,stopReason:"terminal_workflow_failure_no_automatic_resubmit"};
+  const spent=existing?0:await aiCostForMonth(monthOf(nyDate()));
+  let remaining=existing?0:Math.min(config.budget.monthly_limit_usd-spent,profile?profile.monthly_limit_usd-await aiCostForMonth(monthOf(nyDate()),ai.id):Infinity);
   if(existing){
     if(existing.dry_run!==dryRun||existing.settings_version!==settingsVersion||existing.prompt_version!==PROMPT_VERSION)return {runId:existing.id,pending:true,stopReason:"workflow_configuration_changed_review_required"};
     remaining=Number(existing.agent_config.budget_at_start);
@@ -559,6 +559,7 @@ async function analyze(
       input_tokens=${usage?.input_tokens??0},cached_tokens=${usage?.cached_tokens??0},cache_write_tokens=${usage?.cache_write_tokens??0},
       output_tokens=${usage?.output_tokens??0},reasoning_tokens=${usage?.reasoning_tokens??0},cost_usd=${cost},error=null,finished_at=now() where id=${runId}`;
   });
+  if(!f.dryRun&&!f.isMock)console.info("[agent.analysis.completed]",{agent:ai.slug,runId,tradingDate:opts.tradingDate,ordersCreated});
   return {
     runId,
     ok: true,

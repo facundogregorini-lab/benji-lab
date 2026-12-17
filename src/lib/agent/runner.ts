@@ -89,7 +89,7 @@ function usageOf(r: OpenAI.Responses.Response): Usage {
 /** Read settled usage for an owner-requested retry without creating or cancelling a response. */
 export async function retrieveSettledResponse(id:string,deadline:number){
   const response=await providerRequest("count",deadline,timeout=>openai().responses.retrieve(id,{},{timeout}));
-  if(response.id!==id||response.status==="queued"||response.status==="in_progress"||!hasReportedUsage(response.usage))throw Error("La respuesta previa aún no tiene consumo conciliado");
+  if(response.id!==id||!["completed","failed","cancelled","incomplete"].includes(response.status??"")||!hasReportedUsage(response.usage))throw Error("La respuesta previa aún no tiene consumo conciliado");
   return {id:response.id,model:response.model,status:response.status,usage:usageOf(response)};
 }
 

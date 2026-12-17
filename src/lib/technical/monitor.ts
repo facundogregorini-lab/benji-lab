@@ -116,6 +116,7 @@ async function review(id:string,s:TechnicalSettings,payload:object,signal:string
    // Cost, status, decision and diagnostic become visible in the same update.
    await sql()`update technical_runs set ai_status=${status},ai_decision=${sql().json((decision?{...decision,reviewed_at:new Date().toISOString(),max_exposure:request.exposure,audit_protocol:"paired-v1"}:null) as never)},cost_usd=${priorCost+Math.max(0,cost)},model=${response.model},indicators=indicators||jsonb_build_object('review_accounting',${sql().json(accounting as never)}) where id=${id}`;
    if(status==="rejected")console.error("[technical.review]",{runId:id,agentId:s.id,diagnostic});
+   if(status==="completed")console.info("[technical.review.completed]",{runId:id,agentId:s.id,frequency:s.frequency,barEnd:row.bar_end});
    return {status,...(diagnostic?{diagnostic}:{})};
   }catch(e){
    if(e instanceof WorkflowPending)return {pending:true,stopReason:e.message};
